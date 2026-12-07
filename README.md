@@ -1,6 +1,29 @@
 # Refine
 
-> Nothing here is implemented yet. This describes the planned workflow.
+Refine is a Lean 4 and Mathlib skeleton for proving the running time of programs on a
+parameterized word-RAM semantics. It models `w`-bit `BitVec` values, structured control flow,
+word-addressed memory, and parameterized cost models.
+
+This repository currently contains the core language skeleton, proof interfaces, routine and
+lemma placeholders, C examples, and a planned Wasm translator interface. It is not a finished
+verified-programming tool.
+
+## Build
+
+```sh
+lake exe cache get
+lake build
+```
+
+The project requires Lean 4 and the Mathlib dependency declared in `lakefile.toml`.
+
+## Project workflow
+
+1. Compile integer-only C or Rust to Wasm.
+2. Translate the Wasm structured control flow into `Refine.Program`.
+3. Run the program with `run` and a selected `CostModel`.
+4. State a precondition, correctness result, exact cost bound, and `IsBigO` corollary.
+5. Prove or transfer those results as routine and model libraries evolve.
 
 ## What Can You Do With It?
 
