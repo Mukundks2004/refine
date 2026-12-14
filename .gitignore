@@ -1,1 +1,29 @@
 /.lake
+/tools/translate/Refine.Translator/bin/
+/tools/translate/Refine.Translator/obj/
+
+# Lean build artifacts outside .lake
+*.olean
+*.ilean
+
+# Python caches and virtual environments
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.venv/
+venv/
+
+# Local .NET and IDE files
+.vs/
+*.user
+*.suo
+TestResults/
+
+# Operating system files
+.DS_Store
+Thumbs.db
