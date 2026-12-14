@@ -24,71 +24,72 @@ def Expr.eval (cm : CostModel w) : Expr w → State w → Option (BitVec w × Na
       let v := σ.mem addr
       some (v, c + cm.loadCost addr.toNat v.toNat)
 
-inductive Exec {w : Nat} (cm : CostModel w) : Stmt w → State w → Outcome w → Nat → Prop where
+inductive Exec (cm : CostModel w) : Stmt w → State w → Outcome w → Nat → Prop where
   | skip (σ : State w) :
-      @Exec w cm .skip σ (.normal σ) 0
+      Exec cm .skip σ (.normal σ) 0
   | set (l : Local) (e : Expr w) (σ σ' : State w) (v : BitVec w) (c : Nat)
       (he : e.eval cm σ = some (v, c)) :
-      @Exec w cm (.set l e) σ
-        (.normal { σ with locals := fun k => if k = l then v else σ.locals k }) c
+      Exec cm (.set l e) σ
+        (.normal { σ with locals := fun k => if k = l then v else σ.locals k })
+        (c + cm.setCost v.toNat)
   | store (e₁ e₂ : Expr w) (σ : State w) (addr val : BitVec w) (c₁ c₂ : Nat)
       (h₁ : e₁.eval cm σ = some (addr, c₁))
       (h₂ : e₂.eval cm σ = some (val, c₂)) :
-      @Exec w cm (.store e₁ e₂) σ
+      Exec cm (.store e₁ e₂) σ
         (.normal { σ with mem := fun a => if a = addr then val else σ.mem a })
         (c₁ + c₂ + cm.storeCost addr.toNat val.toNat)
   | seqNormal (s₁ s₂ : Stmt w) (σ σ₁ : State w) (o₂ : Outcome w)
       (c₁ c₂ : Nat)
-      (h₁ : @Exec w cm s₁ σ (.normal σ₁) c₁)
-      (h₂ : @Exec w cm s₂ σ₁ o₂ c₂) :
-      @Exec w cm (.seq s₁ s₂) σ o₂ (c₁ + c₂)
+      (            h₁ : Exec cm s₁ σ (.normal σ₁) c₁)
+      (h₂ : Exec cm s₂ σ₁ o₂ c₂) :
+      Exec cm (.seq s₁ s₂) σ o₂ (c₁ + c₂)
   | seqAbrupt (s₁ s₂ : Stmt w) (σ : State w) (o₁ : Outcome w)
       (c₁ : Nat)
-      (h₁ : @Exec w cm s₁ σ o₁ c₁)
+      (h₁ : Exec cm s₁ σ o₁ c₁)
       (habrupt : match o₁ with
         | .normal _ => False
         | _ => True) :
-      @Exec w cm (.seq s₁ s₂) σ o₁ c₁
+      Exec cm (.seq s₁ s₂) σ o₁ c₁
   | iteTrue (e : Expr w) (a b : Stmt w) (σ : State w)
       (v : BitVec w) (c c' : Nat) (o : Outcome w)
       (he : e.eval cm σ = some (v, c))
       (hv : v ≠ 0)
-      (h : @Exec w cm a σ o c') :
-      @Exec w cm (.ite e a b) σ o (c + c' + cm.branchCost)
+      (h : Exec cm a σ o c') :
+      Exec cm (.ite e a b) σ o (c + c' + cm.branchCost)
   | iteFalse (e : Expr w) (a b : Stmt w) (σ : State w)
       (v : BitVec w) (c c' : Nat) (o : Outcome w)
       (he : e.eval cm σ = some (v, c))
       (hv : v = 0)
-      (h : @Exec w cm b σ o c') :
-      @Exec w cm (.ite e a b) σ o (c + c' + cm.branchCost)
+      (h : Exec cm b σ o c') :
+      Exec cm (.ite e a b) σ o (c + c' + cm.branchCost)
   | block (b : Stmt w) (σ : State w) (o : Outcome w) (c : Nat)
-      (h : @Exec w cm b σ o c) :
-      @Exec w cm (.block b) σ
+      (h : Exec cm b σ o c) :
+      Exec cm (.block b) σ
         (match o with
           | .broke 0 σ₁ => .normal σ₁
           | .broke n σ₁ => if n > 0 then .broke (n - 1) σ₁ else .broke 0 σ₁
           | .normal σ₁ => .normal σ₁
           | .returned v σ₁ => .returned v σ₁) c
   | loop (b : Stmt w) (σ : State w) (o : Outcome w) (c : Nat)
-      (h : @Exec w cm b σ o c) :
-      @Exec w cm (.loop b) σ o c
+      (h : Exec cm b σ o c) :
+      Exec cm (.loop b) σ o c
   | br (n : Nat) (σ : State w) :
-      @Exec w cm (.br n) σ (.broke n σ) cm.branchCost
+      Exec cm (.br n) σ (.broke n σ) cm.branchCost
   | brIfTrue (e : Expr w) (n : Nat) (σ : State w)
       (v : BitVec w) (c : Nat)
       (he : e.eval cm σ = some (v, c)) (hv : v ≠ 0) :
-      @Exec w cm (.brIf e n) σ (.broke n σ) (c + cm.branchCost)
+      Exec cm (.brIf e n) σ (.broke n σ) (c + cm.branchCost)
   | brIfFalse (e : Expr w) (n : Nat) (σ : State w)
       (v : BitVec w) (c : Nat)
       (he : e.eval cm σ = some (v, c)) (hv : v = 0) :
-      @Exec w cm (.brIf e n) σ (.normal σ) (c + cm.branchCost)
+      Exec cm (.brIf e n) σ (.normal σ) (c + cm.branchCost)
   | call (fid : Nat) (args : List (Expr w)) (σ : State w) (c : Nat) :
-      @Exec w cm (.call fid args) σ (.normal σ) (c + cm.callCost args.length)
+      Exec cm (.call fid args) σ (.normal σ) (c + cm.callCost args.length)
   | ret (e : Option (Expr w)) (σ : State w) (c : Nat) (v : Option (BitVec w))
       (hv : match e with
         | none => v = none ∧ c = 0
         | some expr => ∃ vc, expr.eval cm σ = some (vc, c) ∧ v = some vc) :
-      @Exec w cm (.ret e) σ (.returned v σ) c
+      Exec cm (.ret e) σ (.returned v σ) c
 
 partial def run {w : Nat} (cm : CostModel w) (fuel : Nat) :
     Stmt w → State w → Option (Outcome w × Nat) :=
@@ -155,12 +156,12 @@ partial def run {w : Nat} (cm : CostModel w) (fuel : Nat) :
 theorem run_sound (cm : CostModel w) (fuel : Nat) (s : Stmt w)
     (σ σ₀ : State w) (c : Nat) :
     run cm fuel s σ = some (.normal σ₀, c) →
-      @Exec w cm s σ (.normal σ₀) c := by
+      Exec cm s σ (.normal σ₀) c := by
   sorry
 
 theorem run_complete (cm : CostModel w) (s : Stmt w)
     (σ : State w) (o : Outcome w) (c : Nat)
-    (h : @Exec w cm s σ o c) :
+    (h : Exec cm s σ o c) :
     ∃ fuel, run cm fuel s σ = some (o, c) := by
   sorry
 

@@ -23,6 +23,6 @@ theorem malloc_cost_is_constant (w : Nat) (c : Nat) :
 
 theorem free_is_noop (w : Nat) (σ : State w) :
     Exec (baseModel w) (freeStmt w) σ (.normal σ) 0 := by
-  exact Exec.skip σ
+  exact Exec.skip (cm := baseModel w) σ
 
 end Refine

@@ -17,6 +17,53 @@ lake build
 
 The project requires Lean 4 and the Mathlib dependency declared in `lakefile.toml`.
 
+## Getting started
+
+The shortest useful example is the array-sum program in
+`Refine/Examples/ArraySum.lean`.
+
+```lean
+import Refine
+
+open Refine
+
+def values : Fin 3 → BitVec 8
+  | ⟨0, _⟩ => 3
+  | ⟨1, _⟩ => 1
+  | ⟨2, _⟩ => 4
+  | ⟨_, h⟩ => False.elim (by omega)
+
+#eval arraySumResult 8 100 3 (baseModel 8) values
+#eval arraySumResult 8 100 3 (logCostModel 8) values
+```
+
+Both evaluations return the sum and the cost:
+
+- `3 + 1 + 4 = 8` in `BitVec 8`
+- `baseModel` charges the same unit cost for each primitive
+- `logCostModel` charges according to operand bit lengths
+
+To experiment with the model, replace `baseModel 8` or `logCostModel 8` with
+`minimalModel 8`. Then add or remove operations and compare the resulting cost.
+
+### Add a routine proof
+
+Routine specifications and cost lemmas live below `Refine/Routines/`. A routine
+should contain:
+
+1. the `Func` implementation,
+2. a correctness specification,
+3. a bound in the chosen `CostModel`,
+4. a theorem proving that bound.
+
+Replace the `sorry` placeholders in `Refine/Examples/ArraySum.lean` with an
+invariant over:
+
+- the visited prefix,
+- the running sum,
+- the next array index,
+- and the remaining number of iterations.
+
 ## Project workflow
 
 1. Compile integer-only C or Rust to Wasm.
