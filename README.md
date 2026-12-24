@@ -1,6 +1,76 @@
 # Refine
 
-> Nothing here is implemented yet. This describes the planned workflow.
+Refine is a Lean 4 and Mathlib skeleton for proving the running time of programs on a
+parameterized word-RAM semantics. It models `w`-bit `BitVec` values, structured control flow,
+word-addressed memory, and parameterized cost models.
+
+This repository currently contains the core language skeleton, proof interfaces, routine and
+lemma placeholders, C examples, and a planned Wasm translator interface. It is not a finished
+verified-programming tool.
+
+## Build
+
+```sh
+lake exe cache get
+lake build
+```
+
+The project requires Lean 4 and the Mathlib dependency declared in `lakefile.toml`.
+
+## Getting started
+
+The shortest useful example is the array-sum program in
+`Refine/Examples/ArraySum.lean`.
+
+```lean
+import Refine
+
+open Refine
+
+def values : Fin 3 → BitVec 8
+  | ⟨0, _⟩ => 3
+  | ⟨1, _⟩ => 1
+  | ⟨2, _⟩ => 4
+  | ⟨_, h⟩ => False.elim (by omega)
+
+#eval arraySumResult 8 100 3 (baseModel 8) values
+#eval arraySumResult 8 100 3 (logCostModel 8) values
+```
+
+Both evaluations return the sum and the cost:
+
+- `3 + 1 + 4 = 8` in `BitVec 8`
+- `baseModel` charges the same unit cost for each primitive
+- `logCostModel` charges according to operand bit lengths
+
+To experiment with the model, replace `baseModel 8` or `logCostModel 8` with
+`minimalModel 8`. Then add or remove operations and compare the resulting cost.
+
+### Add a routine proof
+
+Routine specifications and cost lemmas live below `Refine/Routines/`. A routine
+should contain:
+
+1. the `Func` implementation,
+2. a correctness specification,
+3. a bound in the chosen `CostModel`,
+4. a theorem proving that bound.
+
+Replace the `sorry` placeholders in `Refine/Examples/ArraySum.lean` with an
+invariant over:
+
+- the visited prefix,
+- the running sum,
+- the next array index,
+- and the remaining number of iterations.
+
+## Project workflow
+
+1. Compile integer-only C or Rust to Wasm.
+2. Translate the Wasm structured control flow into `Refine.Program`.
+3. Run the program with `run` and a selected `CostModel`.
+4. State a precondition, correctness result, exact cost bound, and `IsBigO` corollary.
+5. Prove or transfer those results as routine and model libraries evolve.
 
 ## What Can You Do With It?
 
