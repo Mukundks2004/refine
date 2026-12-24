@@ -1,0 +1,25 @@
+# TODOs Before 5th Checkin
+
+## Basic steps
+
+1) Confirm model is 100% working
+2) Confirm translator works for regular programs
+3) Actually try the translator
+4) Why is double such a big deal for the translator? Figure this out- why does double require special cases. Is this because all data in C is ints aside from double? Is it because of NaN, or infty?
+5) Ensure double is accounted for in translator
+6) Try with a double algorithm (newton's method for square roots?)
+7) UNDERSTAND THE CODE
+8) Commit it
+
+## API to interact with it
+
+1) Come up with Web App idea- hosted on the web, lets you interact with this App
+2) Implement frontend and Web API
+3) Host it on oracle (?)
+4) Test it
+
+## Docs
+
+1) Set up jekyll in the codebase itself, on main branch
+2) Write docs
+3) Publish
