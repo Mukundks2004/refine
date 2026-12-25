@@ -109,8 +109,9 @@ Refine provides two ways to describe execution:
   an outcome and a cost. It is used to state claims about executions.
 
 Running a model on a few examples is useful testing, but it does not prove a
-claim for every valid input. The generated Lean file contains commented
-templates for:
+claim for every valid input. The generated Lean file contains commented definition skeletons for valid
+inputs, correct output, a cost bound and a comparison function, followed by
+theorem templates for:
 
 1. **Termination:** execution produces a result for the specified inputs.
 2. **Correctness:** the returned result and final state satisfy your
