@@ -37,15 +37,28 @@ dotnet --version
 lake --version
 ```
 
-Set `$zig` to the actual path of your Zig executable, then check its version:
+If Zig is on your `PATH`, check its version:
 
 ```powershell
-$zig = "C:\path\to\zig.exe"
-& $zig version
+zig version
 ```
 
-The last command must print `0.17.1`. Replace the example path; do not type it
-unchanged. Keep this PowerShell window open: `$zig` is only set in this window.
+The command must print `0.17.1`. If Zig is not on `PATH`, you can instead set
+`REFINE_ZIG` to the full path of `zig.exe`. To set it permanently for your
+Windows user, replace the example path below with your actual path and run:
+
+```powershell
+[Environment]::SetEnvironmentVariable("REFINE_ZIG", "C:\Tools\zig-0.17.1\zig.exe", "User")
+```
+
+Open a new PowerShell window for the change to take effect, then check:
+
+```powershell
+& $env:REFINE_ZIG version
+```
+
+You do not need to set it again in each window. If both are configured,
+`REFINE_ZIG` takes precedence over `PATH`; `--zig PATH` overrides both.
 
 ## 2. Prepare Refine
 
@@ -75,7 +88,7 @@ Open `examples\c\sum.c`. Its `array_sum` function adds the elements of an
 integer array. Translate that function:
 
 ```powershell
-dotnet tools\translate\Refine.Translator\bin\Debug\net8.0\Refine.Translator.dll --c --zig $zig --export array_sum examples\c\sum.c Generated.lean
+dotnet tools\translate\Refine.Translator\bin\Debug\net8.0\Refine.Translator.dll --c --export array_sum examples\c\sum.c Generated.lean
 ```
 
 Here, `--export array_sum` selects the C function and `Generated.lean` is the
@@ -126,14 +139,14 @@ not the algorithm's cost. This is one concrete test, not a proof.
 Replace the input path and exported function name:
 
 ```powershell
-dotnet tools\translate\Refine.Translator\bin\Debug\net8.0\Refine.Translator.dll --c --zig $zig --export your_function your_file.c YourModel.lean
+dotnet tools\translate\Refine.Translator\bin\Debug\net8.0\Refine.Translator.dll --c --export your_function your_file.c YourModel.lean
 lake env lean YourModel.lean
 ```
 
 For multiple C files, put all their paths before the output file:
 
 ```powershell
-dotnet tools\translate\Refine.Translator\bin\Debug\net8.0\Refine.Translator.dll --c --zig $zig --export your_function main.c helper.c YourModel.lean
+dotnet tools\translate\Refine.Translator\bin\Debug\net8.0\Refine.Translator.dll --c --export your_function main.c helper.c YourModel.lean
 ```
 
 Start with self-contained integer algorithms. Arrays, structs, pointers,
