@@ -518,9 +518,29 @@ internal static class WasmTranslator
     }
 
     private const string ProofTemplate = """
-        /- Proof template: define inputValid, outputCorrect, costBound, and complexity
-           for your algorithm, then uncomment and prove these statements.
-           The Big-O statement also requires Mathlib.Analysis.Asymptotics.Basic.
+        -- Proof template (unfinished):
+        -- 1. Add `import Mathlib.Analysis.Asymptotics.Basic` at the top of this file.
+        -- 2. Remove the `/-` and `-/` lines surrounding the template.
+        -- 3. Replace each `sorry` with your own definition or proof.
+        -- `n` is an input-size measure you choose; it is not inferred automatically.
+        -- `sorry` admits an unfinished definition or proof, even if Lean accepts it.
+        /-
+        -- Describe which initial states are valid inputs of size n.
+        def inputValid (n : Nat) (initial : State 64) : Prop := by
+          sorry
+
+        -- Describe what result and final state are correct for the initial input.
+        def outputCorrect (n : Nat) (initial : State 64)
+            (result : Option (BitVec 64)) (final : State 64) : Prop := by
+          sorry
+
+        -- Give a proposed upper bound for the modeled cost.
+        def costBound (n : Nat) : Nat := by
+          sorry
+
+        -- Choose the growth function to compare against, such as n or n * log n.
+        def complexity (n : Nat) : ℝ := by
+          sorry
 
         theorem translated_terminates (n : Nat) (initial : State 64)
             (hInput : inputValid n initial) :
