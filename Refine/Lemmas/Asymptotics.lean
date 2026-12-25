@@ -3,7 +3,8 @@ This module provides asymptotic helpers and target two-parameter statements.
 It is in the Lemma library layer and uses Mathlib `IsBigO` along `atTop`.
 -/
 
-import Mathlib
+import Mathlib.Analysis.Asymptotics.Basic
+import Mathlib.Analysis.SpecialFunctions.Log.Basic
 
 namespace Refine
 
