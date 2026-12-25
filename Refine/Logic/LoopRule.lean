@@ -8,18 +8,18 @@ import Refine.Core.Semantics
 namespace Refine
 
 theorem loopCostRule
-    (cm : CostModel w) (body : Stmt w)
-    (I : Nat → State w → Prop) (variant : State w → Nat)
-    (perIter : Nat → Nat) (σ : State w) (iterations : Nat)
-    (hI : I iterations σ)
-    (hDecrease : ∀ n σ₁ σ₂ c,
-      I n σ₁ → Exec cm body σ₁ (.normal σ₂) c →
-      n ≠ 0 → I (n - 1) σ₂ ∧ variant σ₂ < variant σ₁)
-    (hCost : ∀ n σ₁ σ₂ c,
-      I n σ₁ → Exec cm body σ₁ (.normal σ₂) c → c ≤ perIter n)
-    (finalTest : Nat) :
-    ∃ σ₂ c, Exec cm (.loop body) σ (.normal σ₂) c ∧
-      c ≤ (List.range iterations).foldl (fun acc i => acc + perIter i) 0 + finalTest := by
+    (cm : CostModel w) (p : Program w) (body : Stmt w)
+    (I : State w → Prop) (variant : State w → Nat)
+    (perIter exitCost : Nat) (σ σ' : State w) (cost : Nat)
+    (hI : I σ)
+    (hStep : ∀ σ₁ σ₂ c,
+      I σ₁ → Exec cm p body σ₁ (.broke 0 σ₂) c →
+      I σ₂ ∧ variant σ₂ < variant σ₁ ∧ c ≤ perIter)
+    (hExit : ∀ σ₁ σ₂ c,
+      I σ₁ → Exec cm p body σ₁ (.normal σ₂) c → c ≤ exitCost)
+    (hRun : Exec cm p (.loop body) σ (.normal σ') cost) :
+    cost ≤ variant σ * perIter + exitCost := by
+  -- TODO: Induct on the loop derivation and use the decreasing variant.
   sorry
 
 end Refine
