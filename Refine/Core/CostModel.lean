@@ -4,6 +4,7 @@ It is in the Core model layer. It provides unit, minimal, and log-cost instances
 -/
 
 import Refine.Core.Ops
+import Mathlib.Data.Nat.Bits
 
 namespace Refine
 
