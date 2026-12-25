@@ -5,7 +5,7 @@
 - Word size is a parameter `w : Nat`; values use `BitVec w`.
 - Refine uses one structured language with `block`, `loop`, `br`, and `brIf`.
 - Memory is a total word-addressed map; each address stores one word.
-- Function calls run with a fresh local namespace, although a full call stack is still TODO.
+- Function calls run with fresh locals, share memory, and restore caller locals.
 - Costs are parameterized through `CostModel w`.
 - Asymptotic claims use Mathlib's `Asymptotics.IsBigO` along `Filter.atTop`.
 
@@ -13,10 +13,18 @@
 
 - Unavailable unary operations and rotations are represented as TODO items rather than additional constructors.
 - `block` consumes one break level by converting `broke 0` to `normal`; nested blocks consume levels recursively.
-- `loop` treats `broke 0` as a restart and `broke 1` as a normal loop exit.
+- `loop` treats `broke 0` as a restart; larger break depths are decremented and
+  propagated to the enclosing construct. Normal completion exits the loop.
 - The interpreter is fuel-based and conservatively returns `none` when fuel is exhausted.
-- Function calls have fresh locals in the intended semantics, but the skeleton call rule currently executes at a call-site state.
+- Traps are explicit outcomes and retain memory changes made before the trap.
+- A `Program` is supplied explicitly to both `Exec` and `run`. A missing
+  function, mismatched argument count, or branch escaping a call gets stuck.
+- `call` discards a return value; `callAssign` requires a returned value and
+  stores it in a caller local, charging the local assignment cost.
 - Array memory is indexed by `BitVec` addresses and one word stores one array element.
+- The experimental Wasm translator uses a different representation: one word
+  per byte, with little-endian loads and stores. It checks bounds by default;
+  `--assume-in-bounds` omits those checks under a caller-supplied assumption.
 
 ## Open questions
 
