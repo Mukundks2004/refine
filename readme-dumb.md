@@ -161,14 +161,18 @@ must use valid inputs and avoid undefined behavior. See
 
 ## 6. Work on a proof
 
-Near the bottom of the generated file, find `Proof template`. It contains
-commented examples for termination, correctness, a cost bound, and Big-O.
-To use them, define your input conditions, desired result and cost bound;
-uncomment and adapt the statements; then replace each `sorry` with a Lean
-proof. A `sorry` is an unfinished proof, even if Lean accepts the file.
-For the Big-O template, add `import Mathlib.Analysis.Asymptotics.Basic` at
-the top of the file. Loop invariants and the proof steps are not generated
-automatically.
+Near the bottom of a newly generated file, find `Proof template`. It contains
+commented skeletons for `inputValid`, `outputCorrect`, `costBound` and
+`complexity`, followed by theorem templates for termination, correctness, a
+cost bound, and Big-O. The skeletons show the types to fill in; they do not
+describe your algorithm yet.
+
+Follow the generated instructions to add the Mathlib import and uncomment
+the block. Replace each definition's `sorry` with your input conditions,
+desired result or chosen bound, and each theorem's `sorry` with a Lean proof.
+A `sorry` is unfinished, even if Lean accepts the file. You may need to adapt
+the statements; loop invariants and proof steps are not generated
+automatically. Files generated before this change retain the older template.
 
 The default `baseModel` charges for Refine operations, not one charge per Wasm
 instruction. `malloc` is currently translated as allocator code; there is no
