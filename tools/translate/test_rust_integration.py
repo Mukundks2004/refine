@@ -2227,22 +2227,18 @@ def observe (n : BitVec 64) : Option Nat :=
 """, encoding="utf-8")
             self.check_lean_file(lean)
 
-    def test_execution_proof_templates_typecheck_when_filled(self):
+    def test_proof_templates_typecheck_when_uncommented(self):
         if not shutil.which("lake"):
             self.skipTest("Lean toolchain is required")
         generated = translate(module(b"\x00\x20\x00\x20\x01\x7c\x0b"))
-        start = generated.index("/- Proof template")
-        first_theorem = generated.index("theorem translated_terminates", start)
-        big_o = generated.index("theorem translated_bigO", first_theorem)
-        source = generated[:start] + """
-def inputValid (_ : Nat) (_ : State 64) : Prop := True
-def outputCorrect (_ : Nat) (_ : State 64) (_ : Option (BitVec 64))
-    (_ : State 64) : Prop := True
-def costBound (_ : Nat) : Nat := 0
-
-""" + generated[first_theorem:big_o] + "\nend Refine.Generated\n"
+        start = generated.index("\n/-\n", generated.index("-- Proof template"))
+        end = generated.index("\n-/", start)
+        source = ("import Mathlib.Analysis.Asymptotics.Basic\n" + generated[:start]
+                  + generated[start + len("\n/-"):end] + generated[end + len("\n-/"):])
         with tempfile.TemporaryDirectory() as directory:
             lean = Path(directory) / "Template.lean"
+            lean.write_text(generated, encoding="utf-8")
+            self.check_lean_file(lean)
             lean.write_text(source, encoding="utf-8")
             self.check_lean_file(lean)
 

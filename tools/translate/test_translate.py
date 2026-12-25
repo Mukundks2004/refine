@@ -241,6 +241,19 @@ class TranslatorTests(unittest.TestCase):
         self.assertIn("theorem translated_bigO", output)
         self.assertIn("Proof template", output)
 
+    def test_proof_template_includes_definition_skeletons(self):
+        output = translate(module(b"\x00\x20\x00\x20\x01\x7c\x0b"))
+        start = output.index("-- Proof template")
+        block_start = output.index("\n/-\n", start)
+        block_end = output.index("\n-/", block_start)
+        template = output[block_start:block_end]
+        self.assertIn("def inputValid (n : Nat) (initial : State 64) : Prop", template)
+        self.assertIn("def outputCorrect (n : Nat) (initial : State 64)", template)
+        self.assertIn("(result : Option (BitVec 64)) (final : State 64) : Prop", template)
+        self.assertIn("def costBound (n : Nat) : Nat", template)
+        self.assertIn("def complexity (n : Nat) : ℝ", template)
+        self.assertIn("theorem translated_bigO", template)
+
     def test_stack_values_are_captured_before_local_mutation(self):
         source = module(b"\x00\x20\x00\x42\x01\x21\x00\x20\x00\x7c\x0b")
         output = translate(source)
