@@ -14,9 +14,7 @@ structure VCMark (w : Nat) where
 def VerificationCondition (w : Nat) : Type :=
   State w → Prop
 
-def genVC (p : Stmt w) (_marks : List (VCMark w)) :
-    List (VerificationCondition w) :=
-  -- TODO: Split CFG-like paths and collect preservation and cost goals.
-  []
+structure VCGenerator (w : Nat) where
+  generate : Stmt w → List (VCMark w) → List (VerificationCondition w)
 
 end Refine
