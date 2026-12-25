@@ -9,9 +9,10 @@ namespace Refine
 
 structure Routine (w : Nat) where
   func : Func w
+  program : Program w
   spec : State w → State w → Prop
   cost : Nat
-  costLemma : ∀ σ σ' c, Exec (baseModel w) (.call 0 []) σ σ' c →
-    c ≤ cost
+  costLemma : ∀ σ σ' c, Exec (baseModel w) program func.body σ (.normal σ') c →
+    c ≤ cost ∧ spec σ σ'
 
 end Refine
