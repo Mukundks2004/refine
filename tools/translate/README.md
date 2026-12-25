@@ -10,7 +10,9 @@ For C input, pass `--c --export FUNCTION`; this compiles using `zig cc` on
 `PATH` in `wasm32-wasi` reactor mode and links Zig's libc before translation.
 The C path requires Zig **0.17.1** and checks its version before compilation;
 the version and target flags fix the toolchain being tested.
-Use `--zig PATH` if Zig is not on `PATH`. Allocation using `malloc`, `free`,
+The translator chooses Zig in this order: `--zig PATH`, the `REFINE_ZIG`
+environment variable (the path to `zig.exe`), then `zig` on `PATH`.
+Allocation using `malloc`, `free`,
 `calloc`, and `realloc` is covered by integration tests. The C path enables
 Zig's setjmp lowering and models the legacy Wasm exception instructions it
 emits for `setjmp` and `longjmp`; this does not support every exception opcode.

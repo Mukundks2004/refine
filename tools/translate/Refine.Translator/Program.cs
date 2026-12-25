@@ -14,7 +14,8 @@ internal static class Program
             bool assumeInBounds = false;
             bool compileC = false;
             bool compileRust = false;
-            string zig = "zig";
+            string? configuredZig = Environment.GetEnvironmentVariable("REFINE_ZIG");
+            string zig = string.IsNullOrWhiteSpace(configuredZig) ? "zig" : configuredZig;
             string? export = null;
             var paths = new List<string>();
             for (int i = 0; i < args.Length; i++)
