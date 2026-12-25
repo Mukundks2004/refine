@@ -100,11 +100,13 @@ def input : Refine.State 64 :=
     mem := Refine.Generated.initialMemory (fun _ => 0) }
 ```
 
-The output includes a commented proof template for termination, correctness,
-an execution-cost bound, and Big-O. Define the algorithm-specific input
-predicate, result specification, bound and comparison function, then adapt
-and uncomment the templates. They are not verified theorems: `sorry` must be
-replaced with proofs. Cost and correctness statements are conditional on an
+The output includes commented definition skeletons for `inputValid`,
+`outputCorrect`, `costBound` and `complexity`, followed by theorem templates
+for termination, correctness, an execution-cost bound, and Big-O. Follow the
+generated instructions to add the Mathlib import and uncomment the block,
+then replace every `sorry` with an algorithm-specific definition or proof.
+The block is only a starting point: the input-size measure and specifications
+are not inferred. Cost and correctness statements are conditional on an
 execution; termination is a separate obligation.
 
 Integer division and remainder check zero divisors and signed division overflow;
