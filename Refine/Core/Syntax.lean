@@ -20,6 +20,7 @@ inductive Expr (w : Nat) where
 mutual
   inductive Stmt (w : Nat) where
     | skip
+    | trap
     | set : Local → Expr w → Stmt w
     | store : Expr w → Expr w → Stmt w
     | seq : Stmt w → Stmt w → Stmt w
@@ -29,7 +30,13 @@ mutual
     | br : Nat → Stmt w
     | brIf : Expr w → Nat → Stmt w
     | call : Nat → List (Expr w) → Stmt w
+    | callAssign : Local → Nat → List (Expr w) → Stmt w
     | ret : Option (Expr w) → Stmt w
+    | throw : Nat → List (Expr w) → Stmt w
+    | rethrow : Nat → Stmt w
+    | tryCatch : Stmt w → List (Nat × List Local × Stmt w) → Option (Stmt w) → Stmt w
+    | tryDelegate : Nat → Stmt w → Stmt w
+    | resourceDecision : Local → Stmt w
     deriving Repr
 end
 
@@ -40,5 +47,7 @@ structure Func (w : Nat) where
 
 structure Program (w : Nat) where
   funcs : Nat → Option (Func w)
+
+def emptyProgram (w : Nat) : Program w := ⟨fun _ => none⟩
 
 end Refine
