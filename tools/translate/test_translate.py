@@ -2,6 +2,7 @@ import unittest
 import subprocess
 import tempfile
 import shutil
+import os
 from pathlib import Path
 
 TRANSLATOR = Path(__file__).parent / "Refine.Translator" / "bin" / "Debug" / "net8.0" / "Refine.Translator.dll"
@@ -468,6 +469,62 @@ class TranslatorTests(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("Zig 0.17.1 is required", result.stderr)
             self.assertFalse(target.exists())
+
+    def test_cli_uses_refine_zig_and_explicit_option_takes_precedence(self):
+        git = shutil.which("git")
+        if not git:
+            self.skipTest("Git is required for the version-check fixture")
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.c"
+            target = Path(directory) / "out.lean"
+            source.write_text("unsigned add(unsigned x) { return x; }", encoding="utf-8")
+            command = ["dotnet", str(TRANSLATOR), "--c", "--export",
+                       "add", str(source), str(target)]
+            env = os.environ.copy()
+            env["REFINE_ZIG"] = git
+            result = subprocess.run(command, env=env, capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Zig 0.17.1 is required; found git version", result.stderr)
+
+            env["REFINE_ZIG"] = str(Path(directory) / "missing-zig")
+            result = subprocess.run(command + ["--zig", git], env=env,
+                                    capture_output=True, text=True, check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("Zig 0.17.1 is required; found git version", result.stderr)
+            self.assertFalse(target.exists())
+
+    def test_cli_refine_zig_and_path_fallback(self):
+        zig = os.environ.get("REFINE_ZIG") or shutil.which("zig")
+        if not zig or not Path(zig).is_file():
+            self.skipTest("set REFINE_ZIG to a Zig compiler or add Zig to PATH")
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "input.c"
+            target = Path(directory) / "out.lean"
+            source.write_text("unsigned add(unsigned x) { return x; }", encoding="utf-8")
+            command = ["dotnet", str(TRANSLATOR), "--c", "--export",
+                       "add", str(source), str(target)]
+            env = os.environ.copy()
+            env["REFINE_ZIG"] = zig
+            result = subprocess.run(command, env=env, capture_output=True, text=True,
+                                    timeout=180, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("translatedProgram", target.read_text(encoding="utf-8"))
+
+            env["PATH"] = str(Path(zig).parent) + os.pathsep + env["PATH"]
+            missing = Path(directory) / "missing.c"
+            for value in (None, " "):
+                with self.subTest(refine_zig=value):
+                    if value is None:
+                        env.pop("REFINE_ZIG", None)
+                    else:
+                        env["REFINE_ZIG"] = value
+                    result = subprocess.run(
+                        ["dotnet", str(TRANSLATOR), "--c", "--export",
+                         "add", str(missing), str(target)],
+                        env=env, capture_output=True, text=True, timeout=180, check=False,
+                    )
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("compiler zig exited with code", result.stderr)
 
 
 if __name__ == "__main__":
