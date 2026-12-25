@@ -16,7 +16,7 @@ def mergeSortProgram (w : Nat) : Stmt w :=
 theorem mergeSort_sorted (w n c : Nat) (σ : State w)
     (hfit : WordFits w (2 * n + c)) :
     ∃ σ' cost,
-      Exec (baseModel w) (mergeSortProgram w) σ (.normal σ') cost ∧
+      Exec (baseModel w) (emptyProgram w) (mergeSortProgram w) σ (.normal σ') cost ∧
       True := by
   -- TODO: Prove sortedness of the output memory region.
   sorry
@@ -24,7 +24,7 @@ theorem mergeSort_sorted (w n c : Nat) (σ : State w)
 theorem mergeSort_permutation (w n c : Nat) (σ : State w)
     (hfit : WordFits w (2 * n + c)) :
     ∃ σ' cost,
-      Exec (baseModel w) (mergeSortProgram w) σ (.normal σ') cost ∧
+      Exec (baseModel w) (emptyProgram w) (mergeSortProgram w) σ (.normal σ') cost ∧
       True := by
   -- TODO: Prove multiset/permutation preservation.
   sorry
