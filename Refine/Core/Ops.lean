@@ -4,7 +4,7 @@ It is in the Core model layer. Unary and all fixed binary cases are implemented;
 proof lemmas about signed behaviour and wrapping remain in Lemmas/Words.
 -/
 
-import Mathlib
+import Std
 
 namespace Refine
 
