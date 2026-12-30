@@ -27,6 +27,23 @@ This demonstrates a proof-friendly bounded-loop representation. It is not
 an automatic source translator and does not demonstrate the complete C
 feature set.
 
+### Implementation status
+
+**Step 1 is complete.** Legacy source, translator binaries, unfinished
+proof infrastructure, generated examples, and obsolete documentation have
+been removed from the working tree. Git history, toolchain/dependency
+setup, and the successful experiment are preserved.
+
+`docs\CONVENTIONS.md` freezes the concrete target, abstract-model boundary,
+initial metadata format, and intended generated-file contract. Three C
+acceptance configurations cover bubble sort, prefix sum, and increment-all.
+
+Validation passed: `lake build Refine` and the complete
+`tools\feasibility` unittest suite, including both existing Lean proofs,
+254 C/DSL comparisons, target ABI assertions, and 381 C acceptance runs.
+The third fixture is not yet a DSL program. **Step 2 is next; no new
+translator or generated-output workflow has been implemented.**
+
 ### Decision: clean rewrite, not a salvage project
 
 Build the revised system around the successful feasibility experiment,
@@ -39,8 +56,9 @@ auditing or porting the old implementation.
 Use new Lean modules/namespaces and a small source-aware C# executable.
 For example, `Refine\HighLevel` and
 `tools\source\Refine.SourceTranslator` could provide that boundary; exact
-names are an implementation detail. The new core must not import the old
-root `Refine` module and thereby acquire unrelated low-level dependencies.
+names are an implementation detail. `Refine.lean` has been reset to import
+only the successful experiment. New modules must not reintroduce legacy
+dependencies through cached build artifacts or an old aggregate import.
 
 There is **no requirement to retain the old command line, proofs, feature
 coverage, modules, or tests**. Do not port old components just because they
@@ -57,15 +75,15 @@ Keep only these assets as the starting baseline:
 The experiment is evidence for a useful interface, not a requirement to keep
 its prototype representation unchanged as general C support is designed.
 
-At implementation cutover, explicitly enumerate the legacy source and build
-entry points to retire and preserve unrelated/uncommitted user work before
-removing anything. Change active build/test roots to the new implementation
-rather than allowing accidental legacy imports. Do not delete the repository,
-Git history, dependency caches, or toolchain installations.
+The cutover was performed at the start of Step 1, before new core/frontend
+implementation. The starting worktree was clean and the old implementation
+was committed. The removed paths are recorded in the Git diff; the old
+sources remain recoverable in history. Active build/test roots no longer
+include the retired implementation. The repository, dependency caches, and
+toolchain installations have not been deleted.
 
-This planning update does not itself delete source. The LOC estimates below
-already assume a substantially new implementation; no salvage savings are
-required to make them add up.
+The LOC estimates below already assume a substantially new implementation;
+no salvage savings are required to make them add up.
 
 ## 2. Intended architecture
 
@@ -140,7 +158,7 @@ fixed-price promise.
 
 | Step | Deliverable | Difficulty | Size | Additional LOC | Dependencies |
 | --- | --- | --- | --- | ---: | --- |
-| 1 | Freeze source conventions and executable acceptance fixtures | Easy-medium | Small | 0-150 | Existing spec and experiment |
+| 1 | Retire legacy code; freeze conventions and executable fixtures (complete) | Easy-medium | Small | 0-150 | Existing spec and experiment |
 | 2 | Source-aware C frontend adapter and diagnostic handling | Medium-hard | Small-medium | 400-900 | 1 |
 | 3 | Extract the experiment into reusable DSL/proof modules | Medium | Small-medium | 350-750 | 1 |
 | 4 | Translate the bounded-loop C examples automatically | Hard | Medium | 600-1,400 | 2, 3 |
@@ -171,19 +189,26 @@ rework and exceed these estimates; their upper estimates are not guarantees.
 
 ## 5. Detailed work and acceptance checks
 
-### Step 1: freeze conventions and fixtures
+### Step 1: retire legacy code and freeze conventions/fixtures (complete)
 
-Choose implementation defaults for C integer widths, signed conversions,
-struct layout, and the initial binary64 `double` target. Document the
-marked-index abstraction separately from ordinary C behavior.
+Remove the old implementation before writing its replacement, preserving
+the successful experiment, agreed requirements, history, and installed
+dependencies. Reset the library root and public run instructions.
 
-Specify the small input-description format: entry function, which parameter
-is the input size, array/size relationships, and the supplied Big-O function.
-Start with explicit metadata; do not require a clever inference engine.
+The selected defaults are in `docs\CONVENTIONS.md`: wasm32-freestanding C17
+layout, fixed-width ordinary integers, signed conversion policy, strict
+binary64 target, and a separately documented marked-index abstraction.
 
-Prepare bubble sort, prefix sum, and a fresh elementary loop example as
-normal C inputs. Define what the user-facing generated file should contain.
-This closes implementation details rather than reopening the agreed goals.
+The `examples\c\*.refine.json` fixtures specify entry functions, the marked
+size parameter, array/size relationships, and supplied growth functions.
+The same document defines the future generated/program-proof file split
+and ownership rules. There is no metadata parser/translator CLI yet.
+
+Bubble sort and prefix sum retain their existing C reference. Increment-all
+is the fresh elementary loop fixture. The focused acceptance test compiles
+and executes all three, checks target-layout assertions, and covers empty
+inputs, duplicates, reverse order, and unsigned wraparound. It is distinct
+from the preserved Lean proof/C-comparison test.
 
 ### Step 2: obtain and inspect a typed source tree
 
@@ -435,9 +460,9 @@ Stop and report before the next expansion if:
   admitted cost theorem, or vacuous input conditions.
 
 Do not silently remove requested constructs to make a gate pass. Do not
-spend effort maintaining or salvaging the old Wasm path. Retire legacy
-sources and build/test entry points through the explicit cutover described
-above; keep the successful feasibility baseline available for comparison.
+spend effort maintaining or salvaging the old Wasm path. Legacy sources
+and build/test entry points were retired in Step 1; keep the successful
+feasibility baseline available for comparison.
 
 The project is feasible enough to justify Milestone A on the present
 evidence. The experiment does not justify promising equal proof simplicity

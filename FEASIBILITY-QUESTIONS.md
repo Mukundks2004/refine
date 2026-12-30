@@ -11,6 +11,12 @@ compiler/model details are the implementer's responsibility, except where
 a choice materially changes the agreed scope or user workflow. Finishing
 this discussion does not mean the acceptance demonstrations already pass.
 
+**Rewrite status:** the legacy implementation was retired at the start of
+Step 1. References below to the old translator and generated examples
+describe the historical evidence, not available commands. The successful
+experiment is preserved; see `IMPLEMENTATION-PLAN.md` for current progress
+and `docs\CONVENTIONS.md` for the frozen target/input defaults.
+
 ## Already agreed
 
 - The goal concerns theoretical complexity, not proving functional
@@ -104,7 +110,7 @@ should be project-provided. The initial model assumes successful reservation
 of fresh uninitialized storage, charged as specified under Question 5;
 size arithmetic and precise memory semantics remain to be defined. `calloc` and `realloc`
 are optional if straightforward, not first-implementation requirements.
-Support for `free` remains open. The existing translator statically links
+Support for `free` remains open. The retired translator statically linked
 allocator code; the proposed source-level workflow does not yet have an
 allocator design.
 
@@ -181,8 +187,8 @@ workflow is C to the project's DSL, with Lean proofs about the generated
 program. Owning the DSL and its mapping does not prohibit reusing a C parser.
 
 Evaluate source-aware translation or sufficiently preserved metadata. An
-ordinary C typedef is generally lost in Wasm; the existing Wasm-only
-translator cannot simply infer it in every case. Compiler optimizations and
+ordinary C typedef is generally lost in Wasm; the retired Wasm-only
+translator could not simply infer it in every case. Compiler optimizations and
 changes to program structure must be accounted for rather than assumed
 harmless. No new pipeline has yet been implemented or demonstrated.
 
@@ -328,7 +334,7 @@ the immediate risk for this bounded-loop slice, rather than the old
 low-level Wasm translation.
 
 **Not established:** automatic C-to-DSL translation, usability of the
-existing generated `BubbleSortWorked.lean`, configurable model costs,
+retired generated `BubbleSortWorked.lean`, configurable model costs,
 allocation, floating point, functions/function pointers, recursion,
 arbitrary data-dependent loops, or equally easy proofs for every short
 algorithm. Loop bounds in this experiment are pure input/index expressions

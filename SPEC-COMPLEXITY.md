@@ -1,8 +1,9 @@
 # Refine: Complexity Analysis Goal and Feasibility
 
-This document records the desired project, not a claim that the current
-repository implements it. It supersedes neither the original scaffold request
-in `src\spec.md` nor any existing implementation contract.
+This document is the authoritative specification for the clean rewrite.
+It records the desired project, not a claim that the current repository
+implements it. The original scaffold and its implementation have been
+retired; they remain recoverable through Git history.
 
 ## 1. Goal
 
@@ -23,15 +24,16 @@ does not change asymptotic complexity.
 The project expects to own the target DSL and its translation mapping.
 Reusing a C parser or frontend is compatible with that ownership and is an
 implementation choice. The user need not choose the internal translation
-architecture. The current implementation uses Wasm, but the revised
-pipeline must preserve marked-index information; its design remains to be
-established.
+architecture. The retired implementation used Wasm. The new source-aware
+pipeline must preserve marked-index information; its implementation
+remains to be established.
 
 The implementation decision is a clean rewrite of the core and source
 translator, not an adaptation of the legacy Wasm architecture. Preserve the
 successful feasibility experiment as an acceptance reference and retain
-working toolchain setup. Legacy source retirement is an explicit
-implementation-cutover task; see `IMPLEMENTATION-PLAN.md`.
+working toolchain setup. Legacy source retirement was completed in Step 1;
+see `IMPLEMENTATION-PLAN.md`. Concrete target conventions and the initial
+input/output contract are specified in `docs\CONVENTIONS.md`.
 
 ### Proposed C feature scope
 
@@ -235,7 +237,7 @@ precise memory-lifetime rules remain to be specified.
 
 These are theoretical machine choices, including unit-cost operations on
 unbounded indices, not wall-clock guarantees for real hardware. They are
-design decisions for the revised model, not claims about the existing
+design decisions for the revised model, not claims about the retired
 translator's allocator behavior. Exact lowering must consistently account
 for every executed primitive under these rules.
 
@@ -380,7 +382,7 @@ automatically the same as counting source-level operations or RAM primitives.
 The selected compilation settings and the cost-preservation claim must be
 explicit. Using a different intermediate representation or a C-level
 frontend is allowed if it better serves the goal; the desired goal does not
-require the current Wasm route.
+require the retired Wasm route.
 
 ## 5. Asymptotic meaning
 
@@ -388,7 +390,7 @@ Ordinary Big-O refers to arbitrarily large input sizes. Fixed-width **data
 words** do not prevent an unbounded analysis: the model can have unbounded
 addresses and separately represented unbounded lengths and indices.
 
-The current C/Wasm target instead has finite addresses and finite-width
+The concrete C/Wasm test target has finite addresses and finite-width
 lengths. The abstract model must say how its unbounded quantities relate to
 the C program, including where the C execution would overflow or run out of
 address space. The marked unbounded-integer interpretation can differ from
@@ -396,28 +398,25 @@ fixed-width C arithmetic and conversions. Any correspondence applies only
 under its stated conditions; making the model's memory unbounded alone does
 not make a fixed-width C length unbounded.
 
-## 6. Current repository, as observed
+## 6. Repository status
 
-- The C-to-Wasm-to-Lean path handles many integer operations and control-flow
-  constructs, and can execute translated examples on selected inputs.
-- Wasm floating-point instructions, including those needed for `double`,
-  are currently unsupported. Other parts of C and Wasm are also outside the
-  implemented subset.
-- The current cost model charges generated Refine operations, not one charge
-  per Wasm instruction. One Wasm instruction can produce several modeled
-  operations.
-- The bubble-sort example has concrete execution checks and a proved
-  Big-O fact about a proposed bound, but the general termination and program
-  cost-bound theorems remain `sorry`.
-- The existing interpreter soundness theorem is proved, but interpreter
-  completeness and general translation correctness are not. Some proof
-  rules, including a loop-cost rule, are unfinished.
-- Generated programs currently use fixed-width words and Wasm addresses;
-  they do not provide the unbounded addresses and marked indices described
-  in Section 5.
+- The legacy C/Wasm translator, low-level Lean core, unfinished supporting
+  proofs, and obsolete examples/documentation were removed in Step 1.
+  Their historical implementation is recoverable through Git.
+- The active Lean library root imports only the successful feasibility
+  experiment. Both complexity proofs and their shared cost rules check
+  without admissions.
+- Concrete target conventions, the initial metadata format, and the planned
+  generated-file contract are frozen in `docs\CONVENTIONS.md`.
+- Bubble sort, prefix sum, and increment-all have executable C acceptance
+  fixtures and input/complexity metadata. Target ABI checks and 381 C
+  acceptance runs pass, separately from the 254 C/DSL comparison pairs.
+- The new source-aware translator and general DSL are not implemented.
+  The preserved experiment is manually encoded and does not establish
+  support for the full marked-`Int`, memory, or C feature requirements.
 
-This is a prototype with useful components, not yet the easy complexity
-verifier described in Sections 1 and 3.
+This is a verified starting baseline, not yet the automatic complexity
+workflow described in Sections 1 and 3.
 
 ## 7. Feasibility of the full goal
 
@@ -437,8 +436,8 @@ design and implementation validation. Initial model costs, marked indices,
 the feature list, output interface, and practical assurance requirements
 are recorded above. Precise lowering, floating-point and memory semantics,
 and reusable proof support still need implementation and validation.
-The current translator does not retain ordinary C typedef information in
-Wasm and does not support Wasm floating-point instructions. Selecting and
+The retired translator did not retain ordinary C typedef information in
+Wasm and did not support Wasm floating-point instructions. Selecting and
 validating the revised source-aware pipeline is the implementer's task.
 
 The revised goal does not require universal compiler verification or zero
@@ -487,7 +486,7 @@ budget rules. Neither proof depends on `sorryAx`. The regression command
 proofs and comparing 254 C/DSL execution pairs.
 
 This is a positive result for bounded, index-controlled loop proofs. It
-does not replace the current translator or finish the agreed language
+does not constitute an automatic translator or finish the agreed language
 features. The experiment uses natural-number indices and pure loop bounds,
 not the complete proposed marked-`Int` C semantics. Its Big-O predicate is
 the standard eventual uniform bound stated directly over natural costs,

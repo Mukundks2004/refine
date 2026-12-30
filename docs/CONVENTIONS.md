@@ -1,0 +1,172 @@
+# Rewrite conventions and first acceptance contract
+
+This freezes the implementation defaults for Step 1. It does not claim the
+frontend or full C semantics have been implemented. `SPEC-COMPLEXITY.md`
+remains authoritative for the intended scope.
+
+## Concrete C target
+
+Use the Clang-compatible `wasm32-freestanding` C17 target for concrete
+reference executions and source layout. Zig 0.17.1 is the pinned reference
+compiler. A later source-tree adapter must use matching target settings,
+even if a separate Clang executable is needed to obtain its AST.
+
+The target flags are:
+
+```text
+-target wasm32-freestanding -std=c17 -fsigned-char -fno-fast-math -ffp-contract=off
+```
+
+Wasm is only the portable concrete-test execution format, run with Node.js.
+It is **not** an intermediate representation for the new translator.
+The translation path consumes typed C source information.
+
+| C type | Size / alignment in bytes | Interpretation |
+| --- | --- | --- |
+| `_Bool` | 1 / 1 | C truth value. |
+| `char`, `signed char`, `unsigned char` | 1 / 1 | 8-bit; plain `char` is signed. |
+| `short`, `unsigned short` | 2 / 2 | 16-bit. |
+| `int`, `unsigned int` | 4 / 4 | 32-bit. |
+| `long`, `unsigned long` | 4 / 4 | 32-bit, not the host machine's `long`. |
+| `long long`, `unsigned long long` | 8 / 8 | 64-bit. |
+| data pointer | 4 / 4 | Concrete target only, not the abstract address limit. |
+| `double` | 8 / 8 | IEEE-754 binary64, not mathematical reals. |
+
+A byte has eight bits; byte order is little-endian. Integers use two's
+complement representation. Ordinary integer promotions and usual arithmetic
+conversions follow C17 on this target. Unsigned arithmetic reduces modulo
+2^width; signed overflow is outside the valid-input contract. An
+out-of-range conversion to a signed integer keeps the destination-width low
+bits and interprets them as two's complement, matching this target.
+Signed right shift is arithmetic. Integer division truncates toward zero;
+division by zero and unrepresentable signed division are invalid.
+Shift counts outside the operand width and undefined signed left shifts
+are invalid, not silently masked.
+
+For ordinary structs, use the compiler's target record layout: align each
+field, include padding, and round total size to the struct alignment.
+Arrays have `sizeof(element)` stride. Do not pack fields or assume one byte
+per field. Packed records, bit-fields, unions, variadic functions, and
+cross-type byte reinterpretation have not been added to the accepted
+dialect by this document. The frontend must report unimplemented forms
+rather than discard them.
+
+`double` uses round-to-nearest, ties-to-even, with separate multiply/add
+operations (no implicit contraction or fast-math reassociation). Dynamic
+rounding environments and floating-point exception observation are not part
+of this initial target contract. Numerical execution and conversions still
+need implementation and edge-case checks in Step 11; this is not a claim
+that `double` already works.
+
+## Abstract indices and memory are different
+
+`typedef long long refine_index;` marks mathematical `Int` quantities.
+The propagation rules in the specification override ordinary fixed-width
+integral arithmetic/conversions where a marked operand is involved.
+Input lengths are nonnegative. They are not bounded by the concrete
+64-bit representation in the eventual theorem.
+
+Abstract pointers/addresses are unbounded, typed model values, not wasm32
+integers. Concrete byte layouts describe ordinary C reference execution;
+they do not authorize representing an unbounded marked field as eight
+abstract bytes or permitting arbitrary byte casts of it. The typed memory
+representation and pointer/lifetime rules are Step 8 work.
+
+Concrete C/DSL comparisons apply where the concrete source execution is
+defined and its conversions/addresses agree with the marked abstraction.
+They do not prove correspondence for unrepresentable input lengths.
+
+The feasibility prototype currently uses `Nat` indices and truncated
+subtraction. Initial canonical-loop lowering may use that representation
+only when its executed bounds, indices, and arithmetic agree with the
+documented `Int` interpretation. For example, bubble sort's outer test is
+false for n = 0 in C; a normalized empty range must remain empty. A negative
+intermediate or mutable bound must not silently acquire a different meaning.
+General signed marked expressions are implemented in Step 6.
+
+## Initial input metadata
+
+Each acceptance configuration is a UTF-8 `*.refine.json` file beside its C
+source. Paths are relative to the metadata file, not to the invoking shell.
+This explicit format starts with one in-place unsigned-32-bit array and a
+marked size parameter; it does not restrict the final requested C scope.
+
+```json
+{
+  "version": 1,
+  "source": "feasibility.c",
+  "entry": "feasibility_bubble_sort",
+  "size_parameter": "n",
+  "arrays": {
+    "values": {
+      "length_parameter": "n",
+      "element_type": "u32",
+      "access": "read_write"
+    }
+  },
+  "model": "unit",
+  "complexity": {
+    "kind": "worst_case_upper",
+    "growth": { "kind": "power", "exponent": 2 }
+  }
+}
+```
+
+Version 1 has exactly the fields shown. `entry`, `size_parameter`, and
+array keys identify actual declarations; they are not Lean expressions.
+`length_parameter` means exactly that many initialized, writable elements,
+not the array's physical capacity. The valid-input predicate also requires
+nonnegative size and well-defined C execution. A pointer need not be
+dereferenced when the logical length is zero.
+
+`growth` describes n^exponent for a nonnegative integer exponent: 0 means
+constant, 1 linear, 2 quadratic. This is the first milestone's metadata
+grammar, not automatic inference or a promise to limit future bounds to
+polynomials. `worst_case_upper` quantifies over all valid input contents of
+each size. `unit` selects the specification's first cost policy; it is not
+a source-supplied arbitrary expression.
+
+The frontend must reject unknown versions/fields, ambiguous or absent
+declarations, mismatched parameter types, and unsupported growth forms
+with a diagnostic. Those production diagnostics belong to Step 2 and
+later integration work; the current tests exercise the supplied fixtures,
+not an implemented metadata CLI.
+
+| Metadata file in `examples\c` | Entry | Claimed growth |
+| --- | --- | --- |
+| `bubble_sort.refine.json` | `feasibility_bubble_sort` | n^2 |
+| `prefix_sum.refine.json` | `feasibility_prefix_sum` | n |
+| `increment_all.refine.json` | `increment_all` | n |
+
+Bubble sort and prefix sum retain the existing manually encoded Lean
+reference and its completed complexity proofs. Increment-all is a fresh
+elementary C input, including unsigned wraparound. It deliberately has no
+handwritten DSL implementation yet: Step 4 must translate it generically.
+The C acceptance test checks these inputs against independent expected
+outputs; that is distinct from a generated-program or complexity proof.
+
+## Planned generated-file ownership and theorem
+
+This is the output contract for Steps 4-5, not output already generated:
+
+- `<entry>.Generated.lean` contains deterministic program definitions, input
+  setup/validity definitions, the chosen model, and the supplied growth
+  function. It imports the shared DSL/proof library rather than cloning it.
+  Record the source/metadata identity and generator/target version.
+- `<entry>.Proof.lean` imports the generated module and contains one
+  user-facing `<entry>_complexity` theorem with a proof to fill in. The
+  mathematical claim is an eventual upper bound with a coefficient and
+  threshold uniform over all valid inputs and states of each size.
+- Validity, safety, and any unproved termination conditions are named
+  explicitly. The desired cost bound is the conclusion, never a premise.
+  For the initial bounded loops, the runner itself terminates.
+- A `sorry` in the user theorem is explicitly unfinished. Shared support
+  used in completed acceptance proofs must not contain admitted cost facts.
+- Regeneration can atomically replace generated definitions after successful
+  translation, but never overwrite an existing user proof. Translation
+  failure is a nonzero exit with a source diagnostic, not stale-output success.
+
+The generated program and library may be substantial. The usability check
+is whether the final complexity proof stays small and needs no repair of
+generated code or the framework. Gate A requires completed generated-code
+proofs and concrete execution comparisons for all three fixtures.

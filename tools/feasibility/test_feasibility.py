@@ -1,5 +1,6 @@
-"""Check the bounded DSL experiment's proofs and compare its executions to C."""
+"""Check the proof experiment and the clean rewrite's C acceptance fixtures."""
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,33 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 LEAN_FILE = ROOT / "Refine" / "Experiments" / "Feasibility.lean"
 C_FILE = ROOT / "examples" / "c" / "feasibility.c"
+TARGET_FLAGS = [
+    "-target", "wasm32-freestanding", "-std=c17", "-fsigned-char",
+    "-fno-fast-math", "-ffp-contract=off",
+]
+
+ABI_CHECK = r"""
+#define LAYOUT(T, S, A) _Static_assert(sizeof(T) == S && _Alignof(T) == A, #T)
+LAYOUT(_Bool, 1, 1);
+LAYOUT(char, 1, 1);
+LAYOUT(short, 2, 2);
+LAYOUT(int, 4, 4);
+LAYOUT(long, 4, 4);
+LAYOUT(long long, 8, 8);
+LAYOUT(void *, 4, 4);
+LAYOUT(double, 8, 8);
+_Static_assert(__CHAR_BIT__ == 8 && (char)-1 < 0, "signed eight-bit char");
+_Static_assert(__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__, "little endian");
+_Static_assert(__DBL_MANT_DIG__ == 53 && __DBL_MAX_EXP__ == 1024, "binary64");
+_Static_assert((signed char)255 == -1 && (int)4294967295ULL == -1,
+               "signed narrowing keeps low bits");
+_Static_assert((-3 >> 1) == -2 && (-3 / 2) == -1 && (-3 % 2) == -1,
+               "signed shift, division, and remainder");
+struct LayoutProbe { char a; double b; unsigned c; };
+LAYOUT(struct LayoutProbe, 24, 8);
+_Static_assert(__builtin_offsetof(struct LayoutProbe, b) == 8 &&
+               __builtin_offsetof(struct LayoutProbe, c) == 16, "field padding");
+"""
 
 NODE_CHECK = r"""
 const fs = require("fs");
@@ -25,7 +53,7 @@ for (const test of cases) {
     const exports = new WebAssembly.Instance(module).exports;
     const values = new Uint32Array(exports.memory.buffer, 16, test.input.length);
     values.set(test.input);
-    exports["feasibility_" + test.name](16, BigInt(test.input.length));
+    exports[test.entry](16, BigInt(test.input.length));
     const actual = Array.from(values);
     if (JSON.stringify(actual) !== JSON.stringify(test.output)) {
         throw new Error(JSON.stringify({test, actual}));
@@ -62,6 +90,7 @@ class FeasibilityTests(unittest.TestCase):
                 cases.append(
                     {
                         "name": name,
+                        "entry": "feasibility_" + name,
                         "input": json.loads(values),
                         "output": json.loads(output),
                         "cost": int(cost),
@@ -76,9 +105,7 @@ class FeasibilityTests(unittest.TestCase):
                 [
                     zig,
                     "cc",
-                    "-target",
-                    "wasm32-freestanding",
-                    "-std=c17",
+                    *TARGET_FLAGS,
                     "-O2",
                     "-nostdlib",
                     "-Wl,--no-entry",
@@ -105,6 +132,67 @@ class FeasibilityTests(unittest.TestCase):
             )
             self.assertEqual(compared.returncode, 0, compared.stdout + compared.stderr)
             print(compared.stdout.strip())
+
+    def test_acceptance_fixtures_and_target(self):
+        node = shutil.which("node")
+        zig = os.environ.get("REFINE_ZIG") or shutil.which("zig")
+        if not (node and zig):
+            self.skipTest("Requires Node.js and Zig (PATH or REFINE_ZIG)")
+
+        version = subprocess.run(
+            [zig, "version"], capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(version.returncode, 0, version.stderr)
+        self.assertEqual(version.stdout.strip(), "0.17.1", "Use the pinned Zig target")
+
+        def prefix_sum(values):
+            return [value & 0xFFFFFFFF for value in itertools.accumulate(values)]
+
+        fixtures = {
+            "bubble_sort": sorted,
+            "prefix_sum": prefix_sum,
+            "increment_all": lambda values: [(value + 1) & 0xFFFFFFFF for value in values],
+        }
+        inputs = [
+            list(values)
+            for length in range(5)
+            for values in itertools.product((0, 1, 2), repeat=length)
+        ] + [
+            [5, 1, 4, 2, 8], [0xFFFFFFFF, 256, 1, 256], [0xFFFFFFFF, 1, 2],
+            [0xFFFFFFFF, 0xFFFFFFFF], [0, 0, 0, 0, 0], list(range(9, 0, -1)),
+        ]
+        sources = set()
+        entries = []
+        cases = []
+        for name, expected in fixtures.items():
+            path = C_FILE.parent / (name + ".refine.json")
+            metadata = json.loads(path.read_text(encoding="utf-8"))
+            sources.add(path.parent / metadata["source"])
+            entries.append(metadata["entry"])
+            for values in inputs:
+                cases.append({
+                    "entry": metadata["entry"], "input": values, "output": expected(values),
+                })
+
+        with tempfile.TemporaryDirectory(prefix="refine-acceptance-") as directory:
+            wasm = Path(directory) / "acceptance.wasm"
+            compiled = subprocess.run(
+                [
+                    zig, "cc", *TARGET_FLAGS, "-O2", "-Wall", "-Wextra", "-Werror",
+                    "-nostdlib", "-Wl,--no-entry",
+                    *("-Wl,--export=" + entry for entry in entries),
+                    *(str(source) for source in sorted(sources)),
+                    "-x", "c", "-", "-o", str(wasm),
+                ],
+                input=ABI_CHECK, cwd=ROOT, capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            compared = subprocess.run(
+                [node, "-e", NODE_CHECK, str(wasm)], input=json.dumps(cases),
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(compared.returncode, 0, compared.stdout + compared.stderr)
+            print(f"Checked target ABI and {len(cases)} C acceptance executions")
 
 
 if __name__ == "__main__":

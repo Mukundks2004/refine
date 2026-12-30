@@ -1,6 +1,6 @@
 /.lake
-/tools/translate/Refine.Translator/bin/
-/tools/translate/Refine.Translator/obj/
+**/bin/
+**/obj/
 
 # Lean build artifacts outside .lake
 *.olean

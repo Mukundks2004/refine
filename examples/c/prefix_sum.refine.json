@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "source": "feasibility.c",
+  "entry": "feasibility_prefix_sum",
+  "size_parameter": "n",
+  "arrays": {
+    "values": {
+      "length_parameter": "n",
+      "element_type": "u32",
+      "access": "read_write"
+    }
+  },
+  "model": "unit",
+  "complexity": {
+    "kind": "worst_case_upper",
+    "growth": { "kind": "power", "exponent": 1 }
+  }
+}
