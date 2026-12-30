@@ -1,8 +1,9 @@
 # Rewrite conventions and first acceptance contract
 
 This freezes the implementation defaults from Step 1 and documents the
-Step 2 typed-source frontend and Step 3 reusable bounded DSL. The full C
-semantics and automatic Lean generation are not implemented.
+Step 2 typed-source frontend, Step 3 reusable bounded DSL, and Step 4
+automatic bounded-loop lowering. The full requested C semantics and final
+generated-file workflow are not implemented.
 `SPEC-COMPLEXITY.md` remains authoritative for the intended scope.
 
 ## Concrete C target
@@ -159,7 +160,7 @@ safety or the claimed complexity.
 Bubble sort and prefix sum retain the existing manually encoded Lean
 reference and its completed complexity proofs. Increment-all is a fresh
 elementary C input, including unsigned wraparound. It deliberately has no
-handwritten DSL implementation yet: Step 4 must translate it generically.
+handwritten DSL implementation: Step 4 translates it generically.
 The C acceptance test checks these inputs against independent expected
 outputs; that is distinct from a generated-program or complexity proof.
 
@@ -201,7 +202,59 @@ Ordinary macros in the single source file retain their locations.
 These are temporary implementation boundaries, not removals from the
 agreed final C scope. Later steps extend the AST/lowering support together.
 Parsing a loop does not establish that it is canonical, terminates, or can
-use a fixed-range DSL; Step 4 must check those conditions before lowering.
+use a fixed-range DSL; the lowering mode checks those conditions separately.
+
+## Checked C-to-DSL lowering (Step 4)
+
+`[--zig PATH] --emit-lean INPUT.refine.json` emits a complete Lean module
+to stdout, or a source-located error to stderr with nonzero exit and empty
+stdout. The default JSON-report mode is unchanged. The generated namespace
+is `Refine.Generated.F_<entry>` with `program : Cmd` and
+`growth n := n ^ exponent`. The growth is only the proposed conclusion;
+changing it does not change `program`. The source identity hashes UTF-8
+text with CRLF normalized to LF, making artifacts checkout-independent.
+
+Current statements are compound/null statements, u32 local declarations,
+assignments, `+=`, statement `++`, pure u32 `<`, `>`, `<=`, `>=` branches,
+and canonical `for` loops. Word expressions support constants, locals,
+direct accesses to the configured array, unsigned addition, and the
+implemented value-preserving u32 conversions. Declaration IDs distinguish
+shadowed locals and lexical counters.
+
+A range must declare one initialized marked counter, have a nonnegative
+constant lower bound, test `counter < bound`, and increment by `++`.
+Bounds/indices allow affine addition/subtraction of constants, size, and
+active outer counters. They cannot read mutable word locals or the current
+counter in its own bound. Size and active counters cannot be assigned in
+the body. Side effects, pointer aliases, non-unit increments, and unsupported
+casts are rejected rather than approximated as a range.
+
+Signed affine expressions are collected before conversion to `Index`;
+subtraction is applied only once to the complete positive/negative sums.
+Thus `(n-2)+2` becomes n, not truncated subtraction followed by addition.
+A negative upper bound clamps to zero, preserving an empty range for a
+nonnegative lower bound. Array indices must be proved nonnegative from
+n >= 0 and enclosing range inequalities by a conservative real-inequality
+elimination check. Failure or the solver's constraint-resource limit
+rejects translation; neither imposes an input-size bound. This is a
+compiler-side check, not a Lean-verified compiler-equivalence theorem.
+
+`Cmd.account events body` preserves the body's state transformation and
+adds `eventWork model n events` to its execution and budget costs. Events
+retain original index evaluations, conversions, loop initialization,
+repeated condition evaluation, and counter updates. Ordinary normalized
+DSL expression/range work remains charged too, so counts intentionally
+overestimate rather than claim an exact count of C instructions. Events
+are primitive categories, not embedded prices; unit pricing remains the
+only production policy. The generic budget-soundness theorem covers this
+constructor as well.
+
+`Refine\Generated\{BubbleSort,PrefixSum,IncrementAll}.lean` are stored CLI
+outputs, never hand-edited. Separate `Refine\Proofs` clients prove 200*n^2,
+80*n, and 40*n bounds for n >= 1 using 7/4/4 proof lines. The theorems
+quantify over arbitrary natural sizes and all initial states and audit
+without admissions. Actual generated execution is compared with compiled
+C for the three fixtures and fresh shadowing/affine/branch examples.
 
 ## Reusable bounded DSL (Step 3)
 
@@ -210,8 +263,8 @@ Import `Refine` or `Refine.HighLevel`; declarations live in
 
 | Module under `Refine\HighLevel` | Responsibility |
 | --- | --- |
-| `Syntax.lean` | State and the `Index`, `Word`, `Test`, `Cmd` types. |
-| `CostModel.lean` | Primitive operation categories, pricing interface, expression work, `unitCost`. |
+| `Syntax.lean` | State, primitive categories, and the `Index`, `Word`, `Test`, `Cmd` types. |
+| `CostModel.lean` | Pricing interface, expression/event work, `unitCost`. |
 | `Semantics.lean` | Expression evaluation and executable `run`/`runRange`. |
 | `Bounds.lean` | Lexical index caps, conservative budgets, soundness and complexity theorems. |
 | `Examples.lean` | Separate manually encoded programs and the small completed complexity proofs. |
@@ -239,8 +292,8 @@ Sequencing sums costs; `skip` costs zero. A range charges both bounds
 once, a check and range-step charge for each executed body, and one final
 check. Unit pricing exactly preserves the prototype's counts, including
 empty loops. This specifies the bounded DSL's range machinery, not a
-literal count of every C loop operation. Step 4 must explicitly validate
-normalization and account for source work under its lowering policy.
+literal count of every C loop operation. The lowering policy above
+validates normalization and explicitly retains source-work events.
 
 `budget model n caps program` conservatively bounds `run` for all states
 when the lexical environment fits `caps`. `run_cost_le_budget` proves
@@ -258,7 +311,9 @@ to compare outputs and exact costs, including wraparound cases.
 
 ## Planned generated-file ownership and theorem
 
-This is the output contract for Steps 4-5, not output already generated:
+This is the final file-management contract for Step 5. Step 4 supplies
+stdout module generation and separate demo proof clients, not automatic
+file replacement or protected proof-template creation:
 
 - `<entry>.Generated.lean` contains deterministic program definitions, input
   setup/validity definitions, the chosen model, and the supplied growth

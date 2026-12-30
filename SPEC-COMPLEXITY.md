@@ -417,12 +417,20 @@ not make a fixed-width C length unbounded.
   Clang AST report using pinned Zig 0.17.1. Nine integration tests check
   fixtures, source/typedef/declaration preservation, target properties,
   and unsupported-source/failure diagnostics.
-- C-to-DSL lowering and the general DSL are not implemented. The reusable
-  bounded DSL's example programs are still manually encoded and do not
-  establish support for the full marked-`Int`, memory, or C requirements.
+- Step 4 connects that frontend to the bounded DSL through `--emit-lean`.
+  The three acceptance programs are actual generated artifacts with
+  completed O(n^2)/O(n)/O(n) proofs in 7/4/4 proof lines. Transitive axiom
+  checks exclude admissions, and compiled-C comparisons exercise generated
+  executions plus fresh source examples. Canonical-range checks reject
+  changing bounds/counters and effects; explicit primitive events retain
+  source work removed by normalization under a conservative cost policy.
+- Safe generated-file replacement and proof ownership are Step 5.
+  General marked-`Int`, mutable loops, typed memory, and the broader C
+  requirements remain later work. The bounded lowering is not evidence
+  that the full proposed language already works.
 
-This is a verified starting baseline, not yet the automatic complexity
-workflow described in Sections 1 and 3.
+This is a verified automatic bounded-loop translation/proof milestone,
+not the complete workflow and language described in Sections 1 and 3.
 
 ## 7. Feasibility of the full goal
 

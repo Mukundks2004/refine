@@ -43,6 +43,7 @@ def budget (model : CostModel) (n : Nat) (caps : List Nat) : Cmd → Nat
     lo.work model n + hi.work model n + model.charge n .rangeCheck +
       cap * (budget model n (cap :: caps) body +
         model.charge n .rangeCheck + model.charge n .rangeStep)
+  | .account events body => eventWork model n events + budget model n caps body
 
 theorem runRange_cost_le
     (checkCost stepCost : Nat) (step : Nat → State → State × Nat)
@@ -67,6 +68,7 @@ theorem run_cost_le_budget (model : CostModel) (c : Cmd)
   | skip => exact Nat.le_refl _
   | set k v => exact Nat.le_refl _
   | store i v => exact Nat.le_refl _
+  | account events body ih => exact Nat.add_le_add_left (ih h s) _
   | seq a b ha hb =>
     exact Nat.add_le_add (ha h s) (hb h (run model n env a s).1)
   | ite test yes no hy hn =>

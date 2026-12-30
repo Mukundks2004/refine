@@ -49,5 +49,8 @@ def run (model : CostModel) (n : Nat) (env : List Nat) : Cmd → State → State
     let result := runRange (model.charge n .rangeCheck) (model.charge n .rangeStep)
       (fun i => run model n (i :: env) body) first (stop - first) s
     (result.1, lo.work model n + hi.work model n + result.2)
+  | .account events body, s =>
+    let result := run model n env body s
+    (result.1, eventWork model n events + result.2)
 
 end Refine.HighLevel

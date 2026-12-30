@@ -14,22 +14,25 @@ internal static class Program
         try
         {
             var zig = Environment.GetEnvironmentVariable("REFINE_ZIG") ?? "zig";
+            var emitLean = false;
             for (var i = 0; i < args.Length; i++)
             {
                 if (args[i] == "--help")
                 {
-                    Console.WriteLine("Usage: Refine.SourceTranslator [--zig PATH] INPUT.refine.json");
+                    Console.WriteLine("Usage: Refine.SourceTranslator [--zig PATH] [--emit-lean] INPUT.refine.json");
                     return 0;
                 }
-                if (args[i] == "--zig" && i + 1 < args.Length)
+                if (args[i] == "--emit-lean")
+                    emitLean = true;
+                else if (args[i] == "--zig" && i + 1 < args.Length)
                     zig = args[++i];
                 else if (args[i].StartsWith('-') || metadataPath is not null)
-                    throw new FrontendException("usage: Refine.SourceTranslator [--zig PATH] INPUT.refine.json");
+                    throw new FrontendException("usage: Refine.SourceTranslator [--zig PATH] [--emit-lean] INPUT.refine.json");
                 else
                     metadataPath = Path.GetFullPath(args[i]);
             }
             if (metadataPath is null)
-                throw new FrontendException("usage: Refine.SourceTranslator [--zig PATH] INPUT.refine.json");
+                throw new FrontendException("usage: Refine.SourceTranslator [--zig PATH] [--emit-lean] INPUT.refine.json");
 
             var input = InputDescription.Load(metadataPath);
             var source = Path.GetFullPath(input.Source, Path.GetDirectoryName(metadataPath)
@@ -52,7 +55,8 @@ internal static class Program
             var report = tree.Describe(input);
             if (!string.IsNullOrWhiteSpace(parsed.Diagnostics))
                 Console.Error.Write(parsed.Diagnostics);
-            Console.WriteLine(report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+            Console.Write(emitLean ? new LeanEmitter(report).Emit(input)
+                : report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
             return 0;
         }
         catch (Exception ex) when (ex is FrontendException or JsonException or IOException

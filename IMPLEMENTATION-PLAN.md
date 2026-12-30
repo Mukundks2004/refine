@@ -41,7 +41,7 @@ acceptance configurations cover bubble sort, prefix sum, and increment-all.
 Validation passed: `lake build Refine` and the complete
 `tools\feasibility` unittest suite, including both existing Lean proofs,
 254 C/DSL comparisons, target ABI assertions, and 381 C acceptance runs.
-The third fixture is not yet a DSL program.
+At that stage the third fixture was not yet a DSL program.
 
 **Step 2's typed-source frontend is implemented.** The new package-free
 `tools\source\Refine.SourceTranslator` executable validates metadata and
@@ -52,7 +52,7 @@ those properties, casts and side effects, deterministic IDs, the target
 ABI, and failure diagnostics. The project builds without dependency
 rebuilds; formatting is checked with `dotnet format`.
 
-This is not yet C-to-DSL translation. The initial adapter reports broader
+Step 2 alone is not C-to-DSL translation. The initial adapter reports broader
 unimplemented constructs rather than skipping them; the current boundaries
 are in `docs\CONVENTIONS.md`.
 
@@ -65,9 +65,23 @@ lines, with the original 40*n^2 and 20*n bounds. Six transitive axiom audits
 find only standard logical axioms and no admissions. The full feasibility
 suite passes, including exact output/cost agreement with the reference.
 
-**Next is Step 4: connect the source frontend to the bounded DSL.** Lean
-generation and completed generated-program proofs still belong to Steps
-4-5. The reusable core is not the full marked-Int/general-loop C semantics.
+**Step 4 is complete.** `--emit-lean` lowers the checked typed AST into
+deterministic programs, using declaration identities and conservative
+affine-range checks rather than algorithm-name dispatch. Actual generated
+bubble sort, prefix sum, and increment-all have completed, admission-free
+complexity proofs in 7/4/4 proof lines, with bounds 200*n^2, 80*n, and 40*n
+for n >= 1. Explicit operation events charge source work removed by
+normalization, in addition to DSL work.
+
+Generated-program tests compare all 381 acceptance executions with compiled
+C and exercise fresh affine-index, negative-intermediate, shadowing, branch,
+and empty-loop cases. Unsupported or effectful ranges fail with source
+locations. The original frontend and feasibility regressions still pass.
+
+**Next is Step 5: safe file generation and proof-file ownership.** Step 4
+provides complete stdout modules and separate checked-in proof clients,
+not the final one-command file workflow. The reusable core is not the full
+marked-Int/general-loop C semantics.
 
 ### Decision: clean rewrite, not a salvage project
 
@@ -313,7 +327,7 @@ pricing, and 254 exact prototype output/cost comparisons. The full
 and compiled-C checks. These concrete comparisons are engineering
 regressions; the complexity theorems quantify over arbitrary input sizes.
 
-### Step 4: first automatic source-to-DSL translation
+### Step 4: first automatic source-to-DSL translation (complete)
 
 Handle the declarations, array access, arithmetic, assignments, conditionals,
 and canonical nested loops used by the fixtures. Map declaration identities,
@@ -333,6 +347,22 @@ example as well as the original fixtures.
 actual generated complexity proofs without editing the generated program
 or adding algorithm-specific axioms. The proofs should stay comparably
 small; exact identifier names and numerical coefficients may change.
+
+**Implemented:** `LeanEmitter.cs` checks canonical ranges and supported
+effects before lowering. `Affine.cs` normalizes signed affine expressions
+and conservatively checks index nonnegativity from enclosing loop facts.
+It rejects when its real-inequality check cannot establish the integer
+claim; it never assumes the requested complexity. `Cmd.account` and
+`eventWork` retain primitive charges, with interpreter/budget soundness
+extended by a proved case. The compiler mapping is engineering-tested,
+not itself a formally verified compiler.
+
+**Verified:** the actual generated modules and all three small complexity
+proofs kernel-check; transitive axiom audits exclude admissions; generated
+execution agrees with compiled C for the fixtures and fresh-source cases.
+Frontend tests, the unchanged prototype/reference suite, formatting, and
+whitespace checks pass. The supported lowering boundaries and conservative
+cost policy are documented in `docs\CONVENTIONS.md`.
 
 ### Step 5: usable command and proof-file ownership
 

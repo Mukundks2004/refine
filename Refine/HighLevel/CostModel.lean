@@ -2,18 +2,16 @@ import Refine.HighLevel.Syntax
 
 namespace Refine.HighLevel
 
-inductive Primitive where
-  | indexConst | indexRead | indexAdd | indexSub
-  | wordConst | localRead | load | wordAdd | wordLt
-  | localWrite | store | branch | rangeCheck | rangeStep
-deriving Repr, DecidableEq
-
 /-- This initial policy prices primitives by operation and input size, not operand values. -/
 structure CostModel where
   charge : (inputSize : Nat) → Primitive → Nat
 
 def unitCost : CostModel where
   charge := fun _ _ => 1
+
+def eventWork (model : CostModel) (n : Nat) : List Primitive → Nat
+  | [] => 0
+  | op :: rest => model.charge n op + eventWork model n rest
 
 def Index.work (model : CostModel) (n : Nat) : Index → Nat
   | .const _ => model.charge n .indexConst

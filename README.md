@@ -5,9 +5,12 @@ proof-friendly Lean DSL for running-time analysis under a RAM cost model.
 The user supplies a proposed complexity bound and completes one Lean
 complexity theorem.
 
-**Current status: Step 3, reusable proof core.** The typed C frontend and a
-separate Lean DSL/proof library are implemented. They are not yet connected:
-automatic C-to-DSL translation is Step 4.
+**Current status: Step 4, automatic bounded-loop translation.** The typed C
+frontend generates Lean DSL programs for the three acceptance algorithms.
+Completed Lean proofs establish O(n^2) for the generated bubble sort and
+O(n) for generated prefix sum and increment-all, for arbitrary input sizes.
+The safe file-generation/proof-ownership workflow is Step 5; broader C
+semantics remain later work.
 
 The preserved feasibility experiment has completed proofs of bubble sort's
 O(n^2) and prefix sum's O(n) execution costs. Its DSL programs are manually
@@ -51,7 +54,8 @@ proved execution-cost/complexity rules. It imports only `Std`, not Mathlib.
 Bubble sort's O(n^2) and prefix sum's O(n) proofs still take 7 and 4 lines
 of proof, using `complexity_of_budget` with `unitCost`. These prove uniform
 eventual bounds for arbitrary sizes and states, not just the regression
-inputs. They are not automatically generated C translations yet.
+inputs. These manual clients remain separate from the generated-program
+acceptance proofs.
 
 ```powershell
 lake build Refine Refine.HighLevel.Examples
@@ -85,7 +89,35 @@ The report preserves declaration references, scopes, typedefs, casts,
 expression side effects, loop child slots, and source spans. Its initial
 node subset and current limitations are documented in
 `docs\CONVENTIONS.md`. **A parsed AST is not a DSL program or a complexity
-proof.** Steps 4-5 connect it to the reusable library and generated workflow.
+proof.** Use the separate lowering mode below to produce a DSL program.
+
+## Translate C and check its complexity proof
+
+```powershell
+dotnet tools\source\Refine.SourceTranslator\bin\Debug\net8.0\Refine.SourceTranslator.dll --emit-lean examples\c\bubble_sort.refine.json
+lake build Refine.Proofs.BubbleSort Refine.Proofs.PrefixSum Refine.Proofs.IncrementAll
+python -B -m unittest discover -s tools\source -p "test_translation.py" -v
+```
+
+`--emit-lean` writes the complete generated module to stdout only after
+successful translation. It does not create or overwrite proof files.
+Checked-in `Refine\Generated` modules are actual translator outputs;
+`Refine\Proofs` contains separately maintained, completed 7/4/4-line proof
+bodies against those definitions. No generated program is hand-repaired.
+The proposed growth changes the theorem's claim, not the program.
+
+The current lowering supports u32 array data/locals, addition, assignments,
+comparisons/branches, and checked canonical nested loops with pure affine
+index bounds. It rejects mutable counters/bounds, effects in index
+expressions, pointer aliases, and unsupported casts. Signed expressions
+are normalized as a whole before converting to the nonnegative DSL.
+Explicit operation events conservatively charge source work removed by
+normalization; these are not exact C instruction counts.
+
+Tests audit the three proofs for admissions and compare compiled C with
+actual generated executions, including fresh shadowing, affine-index,
+empty-loop, and wraparound cases. Concrete tests supplement the general
+complexity theorems; they are not their input-size domain.
 
 ## Where to look
 
@@ -100,8 +132,9 @@ proof.** Steps 4-5 connect it to the reusable library and generated workflow.
 | `examples\c` | Bubble sort, prefix sum, and increment-all acceptance inputs with metadata. |
 | `tools\feasibility` | Proof, C/DSL comparison, and acceptance-fixture tests. |
 | `tools\source` | New typed C frontend and CLI integration tests. |
+| `Refine\Generated`, `Refine\Proofs` | Deterministic generated programs and separate completed complexity proofs. |
 
-Next is Step 4: translate the bounded-loop C examples. The first automatic
-workflow completes at Step 5 and must preserve the small-proof interface
+Next is Step 5: safe generated-file management and a user-owned proof
+template. The first usable command workflow must preserve the small-proof interface
 before broader C support is added. Legacy sources remain recoverable in
 Git history.
