@@ -1,9 +1,9 @@
 # Rewrite conventions and first acceptance contract
 
 This freezes the implementation defaults from Step 1 and documents the
-Step 2 typed-source frontend. The full DSL/C semantics and automatic Lean
-generation are not implemented. `SPEC-COMPLEXITY.md` remains authoritative
-for the intended scope.
+Step 2 typed-source frontend and Step 3 reusable bounded DSL. The full C
+semantics and automatic Lean generation are not implemented.
+`SPEC-COMPLEXITY.md` remains authoritative for the intended scope.
 
 ## Concrete C target
 
@@ -202,6 +202,59 @@ These are temporary implementation boundaries, not removals from the
 agreed final C scope. Later steps extend the AST/lowering support together.
 Parsing a loop does not establish that it is canonical, terminates, or can
 use a fixed-range DSL; Step 4 must check those conditions before lowering.
+
+## Reusable bounded DSL (Step 3)
+
+Import `Refine` or `Refine.HighLevel`; declarations live in
+`Refine.HighLevel`. Modules are:
+
+| Module under `Refine\HighLevel` | Responsibility |
+| --- | --- |
+| `Syntax.lean` | State and the `Index`, `Word`, `Test`, `Cmd` types. |
+| `CostModel.lean` | Primitive operation categories, pricing interface, expression work, `unitCost`. |
+| `Semantics.lean` | Expression evaluation and executable `run`/`runRange`. |
+| `Bounds.lean` | Lexical index caps, conservative budgets, soundness and complexity theorems. |
+| `Examples.lean` | Separate manually encoded programs and the small completed complexity proofs. |
+| `Tests.lean` | Separate kernel/runtime checks and comparisons with the preserved prototype. |
+
+`run model n env program state` returns final state and natural-number
+cost. Data is still `BitVec 32`; memory has natural-number cell addresses.
+Lexical indices use `Nat`, pure bounds are evaluated once, and subtraction
+is truncated. This interface is only for the initial nonnegative,
+canonical-loop specialization. It is not the later typed heap or signed
+marked-`Int` semantics. The frontend must check that lowering into it is
+valid rather than use natural subtraction for arbitrary signed expressions.
+
+`CostModel.charge n primitive` gives a nonnegative operation price. The
+syntax contains no prices; the same program can be evaluated under a
+different policy. The only production instance is `unitCost` (price 1).
+The interface supports input-size/operation-dependent prices, but not yet
+operand-value-dependent prices. No additional cost models or Big-O
+preservation claims for changing models are supplied.
+
+Expression work charges evaluated literal/read/arithmetic/comparison/load
+nodes recursively. A local assignment or store adds its write charge;
+`ite` charges its test, branch overhead, and only the taken body.
+Sequencing sums costs; `skip` costs zero. A range charges both bounds
+once, a check and range-step charge for each executed body, and one final
+check. Unit pricing exactly preserves the prototype's counts, including
+empty loops. This specifies the bounded DSL's range machinery, not a
+literal count of every C loop operation. Step 4 must explicitly validate
+normalization and account for source work under its lowering policy.
+
+`budget model n caps program` conservatively bounds `run` for all states
+when the lexical environment fits `caps`. `run_cost_le_budget` proves
+that connection for every pricing policy supported by this interface.
+`complexity_of_budget` turns a proved budget inequality into
+`HasComplexity model program growth`: there exist a coefficient and
+threshold uniform over all sizes at/above the threshold and all initial
+states. A test set is not part of this theorem's quantification.
+
+Both example proofs use these rules under `unitCost`, retain their
+40*n^2 and 20*n execution-cost bounds, and have 7 and 4 proof lines.
+They depend only on standard logical axioms, not admissions. The library
+does not import the prototype. Its tests import the unchanged prototype
+to compare outputs and exact costs, including wraparound cases.
 
 ## Planned generated-file ownership and theorem
 

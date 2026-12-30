@@ -4,6 +4,7 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -64,6 +65,44 @@ console.log(`Matched ${cases.length} C/DSL executions`);
 
 
 class FeasibilityTests(unittest.TestCase):
+    def test_reusable_core_proofs_and_reference_agreement(self):
+        lake = shutil.which("lake")
+        if not lake:
+            self.skipTest("Requires Lean and Lake")
+        built = subprocess.run(
+            [lake, "build", "Refine", "Refine.HighLevel.Examples",
+             "Refine.Experiments.Feasibility"],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=240,
+        )
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        checked = subprocess.run(
+            [lake, "env", "lean", "-DrelaxedAutoImplicit=false",
+             str(ROOT / "Refine" / "HighLevel" / "Tests.lean")],
+            cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=240,
+        )
+        output = checked.stdout + checked.stderr
+        self.assertEqual(checked.returncode, 0, output)
+        self.assertNotIn("sorryAx", output)
+        self.assertNotIn("declaration uses `sorry`", output)
+        theorems = [
+            "Index.eval_le_upper", "runRange_cost_le", "run_cost_le_budget",
+            "complexity_of_budget", "Examples.bubbleSort_complexity",
+            "Examples.prefixSum_complexity",
+        ]
+        for theorem in theorems:
+            name = "'Refine.HighLevel." + theorem + "' "
+            line = next((line for line in output.splitlines() if line.startswith(name)), "")
+            self.assertTrue(line, output)
+            report = re.search(r"depends on axioms: \[([^\]]*)\]", line)
+            if report:
+                axioms = set(report[1].split(", ")) if report[1] else set()
+                self.assertLessEqual(axioms, {"propext", "Quot.sound"}, output)
+            else:
+                self.assertIn("does not depend on any axioms", line)
+        self.assertIn("Matched 254 reusable/reference executions including costs", output)
+        print("Reusable core: both complexity proofs, six axiom audits, "
+              "cost/loop checks, and 254 exact reference comparisons passed")
+
     def test_proofs_and_c_execution_agree(self):
         lean = shutil.which("lean")
         node = shutil.which("node")

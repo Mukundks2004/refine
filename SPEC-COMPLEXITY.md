@@ -403,9 +403,11 @@ not make a fixed-width C length unbounded.
 - The legacy C/Wasm translator, low-level Lean core, unfinished supporting
   proofs, and obsolete examples/documentation were removed in Step 1.
   Their historical implementation is recoverable through Git.
-- The active Lean library root imports only the successful feasibility
-  experiment. Both complexity proofs and their shared cost rules check
-  without admissions.
+- Step 3's active Lean library root imports the reusable high-level
+  syntax, cost policy, runner, and bound proofs. Algorithm examples and
+  the preserved experiment are separate clients, not root dependencies.
+  Both complexity proofs and their shared cost rules check without
+  admissions; output and exact unit-cost regressions match the experiment.
 - Concrete target conventions, the initial metadata format, and the planned
   generated-file contract are frozen in `docs\CONVENTIONS.md`.
 - Bubble sort, prefix sum, and increment-all have executable C acceptance
@@ -415,9 +417,9 @@ not make a fixed-width C length unbounded.
   Clang AST report using pinned Zig 0.17.1. Nine integration tests check
   fixtures, source/typedef/declaration preservation, target properties,
   and unsupported-source/failure diagnostics.
-- C-to-DSL lowering and the general DSL are not implemented. The preserved
-  experiment is manually encoded and does not establish support for the
-  full marked-`Int`, memory, or C feature requirements.
+- C-to-DSL lowering and the general DSL are not implemented. The reusable
+  bounded DSL's example programs are still manually encoded and do not
+  establish support for the full marked-`Int`, memory, or C requirements.
 
 This is a verified starting baseline, not yet the automatic complexity
 workflow described in Sections 1 and 3.

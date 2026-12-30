@@ -54,9 +54,20 @@ rebuilds; formatting is checked with `dotnet format`.
 
 This is not yet C-to-DSL translation. The initial adapter reports broader
 unimplemented constructs rather than skipping them; the current boundaries
-are in `docs\CONVENTIONS.md`. **Next is Step 3: package the working DSL and
-proof core.** Lean generation and completed generated-program proofs still
-belong to Steps 4-5.
+are in `docs\CONVENTIONS.md`.
+
+**Step 3 is complete.** `Refine\HighLevel` separates syntax/state, cost
+policy, executable semantics, and generic bound proofs. The library root
+imports that reusable core, not the original experiment or algorithm
+examples. The experiment is preserved unchanged as a regression reference.
+Manual library clients reproduce both complexity proofs in 7 and 4 proof
+lines, with the original 40*n^2 and 20*n bounds. Six transitive axiom audits
+find only standard logical axioms and no admissions. The full feasibility
+suite passes, including exact output/cost agreement with the reference.
+
+**Next is Step 4: connect the source frontend to the bounded DSL.** Lean
+generation and completed generated-program proofs still belong to Steps
+4-5. The reusable core is not the full marked-Int/general-loop C semantics.
 
 ### Decision: clean rewrite, not a salvage project
 
@@ -70,8 +81,8 @@ auditing or porting the old implementation.
 Use new Lean modules/namespaces and a small source-aware C# executable.
 For example, `Refine\HighLevel` and
 `tools\source\Refine.SourceTranslator` could provide that boundary; exact
-names are an implementation detail. `Refine.lean` has been reset to import
-only the successful experiment. New modules must not reintroduce legacy
+names are an implementation detail. `Refine.lean` now imports only the
+reusable high-level core. New modules must not reintroduce legacy
 dependencies through cached build artifacts or an old aggregate import.
 
 There is **no requirement to retain the old command line, proofs, feature
@@ -175,7 +186,7 @@ fixed-price promise.
 | --- | --- | --- | --- | ---: | --- |
 | 1 | Retire legacy code; freeze conventions and executable fixtures (complete) | Easy-medium | Small | 0-150 | Existing spec and experiment |
 | 2 | Source-aware C frontend adapter and diagnostic handling (complete) | Medium-hard | Small-medium | 400-900 | 1 |
-| 3 | Extract the experiment into reusable DSL/proof modules | Medium | Small-medium | 350-750 | 1 |
+| 3 | Extract the experiment into reusable DSL/proof modules (complete) | Medium | Small-medium | 350-750 | 1 |
 | 4 | Translate the bounded-loop C examples automatically | Hard | Medium | 600-1,400 | 2, 3 |
 | 5 | One-command output, input descriptions, and safe proof-file generation | Medium | Small-medium | 250-600 | 4 |
 | 6 | Typed scalar expressions and complete marked-index propagation | Hard | Medium-large | 900-2,000 | Gate A |
@@ -258,7 +269,7 @@ Command:
 `python -B -m unittest discover -s tools\source -p "test_*.py" -v`
 (after the documented one-time project restore).
 
-### Step 3: package the working proof core
+### Step 3: package the working proof core (complete)
 
 Separate syntax, evaluator, unit-cost policy, bounds, and examples.
 Preserve the working experiment as a regression reference.
@@ -276,6 +287,31 @@ negative C arithmetic as truncated natural-number subtraction.
 **Check:** the same two complexity proofs still kernel-check, including
 their transitive axiom dependencies. No existing admitted loop lemma may
 replace a proof.
+
+**Delivered:** `Syntax.lean`, `CostModel.lean`, `Semantics.lean`, and
+`Bounds.lean` under `Refine\HighLevel`, with a small aggregate import.
+`Examples.lean` is a separate manual library client and `Tests.lean`
+checks it against the unchanged experiment. Neither is imported by the
+library root.
+
+`CostModel.charge` takes the input size and a primitive operation. Unit
+cost is the only supplied production policy; a test-only size-priced load
+checks the separation. General budget soundness is proved for any such
+nonnegative policy. Operand-value-dependent pricing is not implemented,
+and must not be inferred from this interface.
+
+`run_cost_le_budget` bounds actual interpreter cost for all states;
+`complexity_of_budget` turns a proved budget bound into uniform eventual
+complexity. Bounds are conclusions, not assumptions disguised as results.
+The same small bubble-sort and prefix-sum proofs compile using these
+generic rules without importing the experiment.
+
+**Verified:** `lake build Refine Refine.HighLevel.Examples`, six transitive
+axiom audits, primitive/branch/empty/nested-loop charge guards, size-aware
+pricing, and 254 exact prototype output/cost comparisons. The full
+`tools\feasibility` suite passes, including the original completed proofs
+and compiled-C checks. These concrete comparisons are engineering
+regressions; the complexity theorems quantify over arbitrary input sizes.
 
 ### Step 4: first automatic source-to-DSL translation
 

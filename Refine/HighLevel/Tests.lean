@@ -1,0 +1,62 @@
+import Refine.HighLevel.Examples
+import Refine.Experiments.Feasibility
+
+namespace Refine.HighLevel.Tests
+
+open Examples
+
+def localRoundTrip : Cmd :=
+  .seq (.set 0 (.const 3))
+    (.store (.const 0) (.add (.local 0) (.const 1)))
+
+def emptyRange : Cmd :=
+  .forRange (.const 2) (.const 1) (.store (.const 0) (.const 9))
+
+def nestedRanges : Cmd :=
+  .forRange (.const 1) (.const 3)
+    (.forRange (.const 0) (.bound 0)
+      (.store (.add (.bound 0) (.bound 1)) (.const 7)))
+
+def branch (left right : BitVec 32) : Cmd :=
+  .ite (.lt (.const left) (.const right))
+    (.store (.const 0) (.const 9)) .skip
+
+def copyFirst : Cmd := .store (.const 1) (.load (.const 0))
+
+-- A test-only policy verifies that operation/size pricing is not baked into syntax.
+def loadPriced : CostModel where
+  charge := fun n op => if op = .load then n + 1 else 1
+
+#guard observe localRoundTrip [0] == ([4], 7)
+#guard observe emptyRange [0] == ([0], 3)
+#guard (observe nestedRanges [0, 0, 0, 0]).1 == [0, 7, 7, 7]
+#guard observe (branch 0 1) [0] == ([9], 7)
+#guard observe (branch 1 0) [0] == ([0], 4)
+#guard (run unitCost 2 [] copyFirst (inputState [9, 0])).2 == 4
+#guard (run loadPriced 2 [] copyFirst (inputState [9, 0])).2 == 6
+#guard (run loadPriced 5 [] copyFirst (inputState [9, 0])).2 == 9
+#guard ((run loadPriced 5 [] copyFirst (inputState [9, 0])).1.mem 1).toNat == 9
+
+def checkReference : IO Unit := do
+  let programs :=
+    [("bubble_sort", bubbleSort, Refine.Feasibility.bubbleSort),
+     ("prefix_sum", prefixSum, Refine.Feasibility.prefixSum)]
+  let mut count := 0
+  for values in Refine.Feasibility.comparisonInputs do
+    for (name, current, reference) in programs do
+      let actual := observe current values
+      let expected := Refine.Feasibility.observe reference values
+      unless actual == expected do
+        throw (IO.userError s!"Reference mismatch for {name} on {values}: {actual} != {expected}")
+      count := count + 1
+  IO.println s!"Matched {count} reusable/reference executions including costs"
+
+#print axioms Index.eval_le_upper
+#print axioms runRange_cost_le
+#print axioms run_cost_le_budget
+#print axioms complexity_of_budget
+#print axioms bubbleSort_complexity
+#print axioms prefixSum_complexity
+#eval checkReference
+
+end Refine.HighLevel.Tests
