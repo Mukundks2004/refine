@@ -1,9 +1,9 @@
 # Rewrite conventions and first acceptance contract
 
 This freezes the implementation defaults from Step 1 and documents the
-Step 2 typed-source frontend, Step 3 reusable bounded DSL, and Step 4
-automatic bounded-loop lowering. The full requested C semantics and final
-generated-file workflow are not implemented.
+Step 2 typed-source frontend, Step 3 reusable bounded DSL, Step 4 automatic
+bounded-loop lowering, and Step 5's usable file/proof workflow. The full
+requested C semantics are not implemented.
 `SPEC-COMPLEXITY.md` remains authoritative for the intended scope.
 
 ## Concrete C target
@@ -309,30 +309,60 @@ They depend only on standard logical axioms, not admissions. The library
 does not import the prototype. Its tests import the unchanged prototype
 to compare outputs and exact costs, including wraparound cases.
 
-## Planned generated-file ownership and theorem
+## Generated-file ownership and theorem (Step 5)
 
-This is the final file-management contract for Step 5. Step 4 supplies
-stdout module generation and separate demo proof clients, not automatic
-file replacement or protected proof-template creation:
+From the project root:
 
-- `<entry>.Generated.lean` contains deterministic program definitions, input
-  setup/validity definitions, the chosen model, and the supplied growth
-  function. It imports the shared DSL/proof library rather than cloning it.
-  Record the source/metadata identity and generator/target version.
-- `<entry>.Proof.lean` imports the generated module and contains one
-  user-facing `<entry>_complexity` theorem with a proof to fill in. The
-  mathematical claim is an eventual upper bound with a coefficient and
-  threshold uniform over all valid inputs and states of each size.
-- Validity, safety, and any unproved termination conditions are named
-  explicitly. The desired cost bound is the conclusion, never a premise.
-  For the initial bounded loops, the runner itself terminates.
-- A `sorry` in the user theorem is explicitly unfinished. Shared support
-  used in completed acceptance proofs must not contain admitted cost facts.
-- Regeneration can atomically replace generated definitions after successful
-  translation, but never overwrite an existing user proof. Translation
-  failure is a nonzero exit with a source diagnostic, not stale-output success.
+```powershell
+.\refine.ps1 generate examples\c\bubble_sort.refine.json --name BubbleSort
+.\refine.ps1 check BubbleSort
+```
 
-The generated program and library may be substantial. The usability check
-is whether the final complexity proof stays small and needs no repair of
-generated code or the framework. Gate A requires completed generated-code
-proofs and concrete execution comparisons for all three fixtures.
+The launcher builds without restore/dependency rebuilds, then calls the C#
+executable. Successful build chatter does not contaminate stdout inspection
+reports. The executable also accepts `generate INPUT [--name NAME] [--zig
+PATH]` and `check NAME` directly inside this Lake project. Default name:
+`F_<entry>`. Names begin with A-Z and contain only ASCII letters/digits/_.
+
+The workspace is `Refine\Workspace\<name>`:
+
+- `Generated.lean` contains the formatted program, supplied growth,
+  `initialState`, and `executeInput`. It imports the shared library, not
+  copied proof infrastructure. Its namespace is `Refine.Workspace.<name>`.
+  The header records the generator format, pinned compiler/target/model,
+  normalized source identity, and metadata identity.
+- `Proof.lean` imports that module and declares one user-facing
+  `complexity : HasComplexity unitCost program growth` theorem. It starts
+  with an explicitly unfinished `sorry`. No reference solution is imported.
+  The theorem bounds actual execution uniformly over arbitrary sizes and
+  initial states; the proposed bound is a conclusion, never a premise.
+- `generation.json` records project-relative input paths, generator/target
+  versions, and normalized source/metadata/generated-program hashes.
+
+Existing proof files are never opened for writing or replaced, even if a
+new source/growth makes their proof invalid. New proofs are staged and
+published without overwrite; generated files are flushed to same-directory
+temporary files and atomically renamed into place. The snapshot is committed
+last. Multi-file publication is not a single filesystem transaction:
+an I/O failure/interruption can leave a mixed snapshot, which `check`
+rejects. Compiler/lowering failures publish nothing; temporary files are
+cleaned on normal error paths. Unowned program files are not overwritten.
+
+`check` rejects missing/stale/modified generation snapshots, builds the
+actual proof, kernel-checks its type against the generated program/growth,
+and audits transitive axioms. Only `propext`, `Quot.sound`, and
+`Classical.choice` are allowed. Direct or helper admissions, custom axioms,
+and a theorem of a different type cannot pass. It rechecks source identity
+and proof/snapshot stability before printing `VERIFIED`. Nonzero exit means
+no completed/current proof was confirmed. Merely generating files or
+successfully building a `sorry` does not verify a bound.
+
+The well-behaved-C assumption above remains explicit; input helpers do not
+prove memory safety or source equivalence. The bounded runner itself
+terminates. General signed/mutable C semantics remain later steps.
+
+Gate A is exercised by generating all three acceptance programs, importing
+them into separate completed 7/4/4-line proof clients, and passing `check`.
+The original C/generated-DSL comparisons remain regression tests. The
+user's bubble-sort exercise is deliberately unfinished and separate from
+these reference solutions. See `GETTING-STARTED.md` for the hands-on guide.

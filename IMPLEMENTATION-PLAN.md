@@ -78,10 +78,22 @@ C and exercise fresh affine-index, negative-intermediate, shadowing, branch,
 and empty-loop cases. Unsupported or effectful ranges fail with source
 locations. The original frontend and feasibility regressions still pass.
 
-**Next is Step 5: safe file generation and proof-file ownership.** Step 4
-provides complete stdout modules and separate checked-in proof clients,
-not the final one-command file workflow. The reusable core is not the full
-marked-Int/general-loop C semantics.
+**Step 5 is complete.** `.\refine.ps1 generate INPUT --name NAME` creates a
+readable imported program, a never-overwritten user proof, and a versioned
+input/program snapshot. `check NAME` builds the proof, checks its exact
+claim, rejects transitive admissions/custom axioms and stale inputs, and
+reports success only for a completed current theorem. Generated files use
+atomic replacement, with the snapshot committed last.
+
+Gate A passes for bubble sort, prefix sum, and increment-all through this
+actual command workflow, preserving the small reference proofs. The
+user's `Refine\Workspace\BubbleSort\Proof.lean` is intentionally unfinished,
+with no reference solution imported. `docs\GETTING-STARTED.md` explains
+inspection, proving, checking, and safe regeneration.
+
+**Next is Step 6: typed expressions and unbounded indices.** The current
+usable workflow is still the bounded canonical-loop/u32 specialization,
+not the full marked-Int/general-loop C semantics.
 
 ### Decision: clean rewrite, not a salvage project
 
@@ -364,7 +376,7 @@ Frontend tests, the unchanged prototype/reference suite, formatting, and
 whitespace checks pass. The supported lowering boundaries and conservative
 cost policy are documented in `docs\CONVENTIONS.md`.
 
-### Step 5: usable command and proof-file ownership
+### Step 5: usable command and proof-file ownership (complete)
 
 Expose the source-aware path through a clean command in the new executable.
 Use standard C# process and file APIs; do not migrate the old Wasm command
@@ -381,6 +393,22 @@ The theorem claims the bound; it must not assume the same bound as a premise.
 **Gate A:** complete the automatic bubble-sort and prefix-sum workflows,
 plus a fresh small example. If their proofs become difficult, stop language
 expansion and repair or reconsider the design first.
+
+**Implemented:** the `generate`/`check` commands and thin PowerShell
+launcher; multiline Lean command layout; initial-state/input execution
+helpers; atomic generated writes and exclusive new-proof publication;
+snapshot freshness checks; exact theorem-type and transitive axiom checks.
+Regeneration preserves proof bytes and timestamps and does not claim that
+a preserved proof remains valid. Inspection/stdout modes remain available.
+
+**Verified:** the generated bubble-sort, prefix-sum, and increment-all
+programs pass the full workflow with their completed 7/4/4-line proofs.
+Focused tests reject direct/helper admissions, custom axioms, unrelated
+claims, stale source/generated files, invalid names, unowned files, and
+output-directory conflicts. Failed translation preserves old outputs.
+Launcher stdout remains machine-readable. Existing frontend/translation
+regressions, formatting, and whitespace checks pass. This satisfies Gate A,
+not the later language-feature acceptance requirements.
 
 ### Step 6: typed expressions and unbounded indices
 

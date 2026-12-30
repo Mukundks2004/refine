@@ -1,0 +1,10 @@
+{
+  "GeneratorVersion": "1",
+  "Target": "Zig 0.17.1; wasm32-freestanding C17; unit-cost marked-index abstraction",
+  "Module": "Refine.Workspace.BubbleSort",
+  "Metadata": "examples\\c\\bubble_sort.refine.json",
+  "Source": "examples\\c\\feasibility.c",
+  "MetadataHash": "cb13b7e13f2a9befe5018f825beac48ad43d0049b3de83a76b6678a96e508f4c",
+  "SourceHash": "b0940c60e440e7e1cc60715969121e19f452e1c5411a9b4b8040548febb53731",
+  "GeneratedHash": "3fd437e5dcf3df255f63c812ae413d66298270643810ebcb777cd3bf5a236b6e"
+}

@@ -424,8 +424,13 @@ not make a fixed-width C length unbounded.
   executions plus fresh source examples. Canonical-range checks reject
   changing bounds/counters and effects; explicit primitive events retain
   source work removed by normalization under a conservative cost policy.
-- Safe generated-file replacement and proof ownership are Step 5.
-  General marked-`Int`, mutable loops, typed memory, and the broader C
+- Step 5 exposes the usable `generate`/`check` workflow: readable generated
+  modules, never-overwritten user proofs, atomic generated-file replacement,
+  versioned input snapshots, and checks for exact theorem type, transitive
+  admissions/custom axioms, and stale inputs. All three acceptance proofs
+  pass this workflow. The separate user bubble-sort exercise is intentionally
+  unfinished, not represented as a completed proof.
+- General marked-`Int`, mutable loops, typed memory, and the broader C
   requirements remain later work. The bounded lowering is not evidence
   that the full proposed language already works.
 

@@ -1,0 +1,5 @@
+some prompt thinkings
+
+- could we write a linear search example in an array, and prove speed of this? as a test.
+
+- on top of bubble sort.

@@ -5,12 +5,27 @@ proof-friendly Lean DSL for running-time analysis under a RAM cost model.
 The user supplies a proposed complexity bound and completes one Lean
 complexity theorem.
 
-**Current status: Step 4, automatic bounded-loop translation.** The typed C
+**Current status: Step 5, usable translation/proof workflow.** The typed C
 frontend generates Lean DSL programs for the three acceptance algorithms.
 Completed Lean proofs establish O(n^2) for the generated bubble sort and
 O(n) for generated prefix sum and increment-all, for arbitrary input sizes.
-The safe file-generation/proof-ownership workflow is Step 5; broader C
-semantics remain later work.
+The `generate`/`check` commands manage readable generated files and a
+protected, user-owned proof. Broader C semantics remain later work.
+
+## Try bubble sort yourself
+
+```powershell
+.\refine.ps1 generate examples\c\bubble_sort.refine.json --name BubbleSort
+.\refine.ps1 check BubbleSort
+```
+
+Inspect `Refine\Workspace\BubbleSort\Generated.lean` and replace `sorry` in
+`Refine\Workspace\BubbleSort\Proof.lean` with your proof. The initial check
+intentionally fails until the proof is complete. Regeneration never
+overwrites that proof, and `check` rejects admissions and stale inputs.
+The reference solution is separate, not imported into your exercise.
+See **[Your first complexity proof](docs/GETTING-STARTED.md)** for the
+generated DSL, exact workflow, and current language boundaries.
 
 The preserved feasibility experiment has completed proofs of bubble sort's
 O(n^2) and prefix sum's O(n) execution costs. Its DSL programs are manually
@@ -99,7 +114,7 @@ lake build Refine.Proofs.BubbleSort Refine.Proofs.PrefixSum Refine.Proofs.Increm
 python -B -m unittest discover -s tools\source -p "test_translation.py" -v
 ```
 
-`--emit-lean` writes the complete generated module to stdout only after
+The lower-level `--emit-lean` interface writes the complete generated module to stdout only after
 successful translation. It does not create or overwrite proof files.
 Checked-in `Refine\Generated` modules are actual translator outputs;
 `Refine\Proofs` contains separately maintained, completed 7/4/4-line proof
@@ -134,7 +149,6 @@ complexity theorems; they are not their input-size domain.
 | `tools\source` | New typed C frontend and CLI integration tests. |
 | `Refine\Generated`, `Refine\Proofs` | Deterministic generated programs and separate completed complexity proofs. |
 
-Next is Step 5: safe generated-file management and a user-owned proof
-template. The first usable command workflow must preserve the small-proof interface
-before broader C support is added. Legacy sources remain recoverable in
-Git history.
+Step 5 preserves the small-proof interface through the usable command
+workflow. Next is Step 6: typed expressions and general marked-index
+support. Legacy sources remain recoverable in Git history.
