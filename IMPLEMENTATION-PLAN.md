@@ -1,0 +1,445 @@
+# Refine implementation plan
+
+## 1. Target and current position
+
+The user writes a basic, well-behaved C17 algorithm and supplies its claimed
+complexity and input-size information. The tool translates it into Refine's
+DSL and provides one complexity theorem to fill in. The model, execution
+semantics, supporting definitions, and general proof rules are supplied by
+the project.
+
+The important deliverable is not just a successful translation: elementary
+complexity proofs must be practical for a person or AI. Bubble sort is the
+mandatory usability benchmark.
+
+The agreed requirements are in `SPEC-COMPLEXITY.md`; the discussion and
+feasibility results are in `FEASIBILITY-QUESTIONS.md`.
+
+### Already demonstrated
+
+`Refine\Experiments\Feasibility.lean` contains an executable candidate DSL,
+shared cost-bound rules, and manually encoded bubble sort and prefix sum.
+Their execution-complexity proofs check without `sorryAx`. The theorem
+declarations are 9 and 6 lines, including 7 and 4 lines of proof.
+The regression suite matched 254 compiled-C/DSL execution pairs.
+
+This demonstrates a proof-friendly bounded-loop representation. It is not
+an automatic source translator and does not demonstrate the complete C
+feature set.
+
+### Decision: clean rewrite, not a salvage project
+
+Build the revised system around the successful feasibility experiment,
+not around the old Wasm translator and semantics. A clean implementation
+boundary is preferable to preserving architecture that caused the
+usability problem. The user has delegated this choice to the implementer;
+the chosen approach is a fresh core and source translator, not further
+auditing or porting the old implementation.
+
+Use new Lean modules/namespaces and a small source-aware C# executable.
+For example, `Refine\HighLevel` and
+`tools\source\Refine.SourceTranslator` could provide that boundary; exact
+names are an implementation detail. The new core must not import the old
+root `Refine` module and thereby acquire unrelated low-level dependencies.
+
+There is **no requirement to retain the old command line, proofs, feature
+coverage, modules, or tests**. Do not port old components just because they
+exist, or keep two product architectures alive.
+
+Keep only these assets as the starting baseline:
+
+- The current specification, feasibility decisions, and this plan.
+- The successful feasibility experiment, its C examples, and its passing
+  regression suite, as proof-usability references and acceptance checks.
+- Git history and working language toolchains/dependency setup. A source
+  rewrite does not require reinstalling Lean, Mathlib, or .NET.
+
+The experiment is evidence for a useful interface, not a requirement to keep
+its prototype representation unchanged as general C support is designed.
+
+At implementation cutover, explicitly enumerate the legacy source and build
+entry points to retire and preserve unrelated/uncommitted user work before
+removing anything. Change active build/test roots to the new implementation
+rather than allowing accidental legacy imports. Do not delete the repository,
+Git history, dependency caches, or toolchain installations.
+
+This planning update does not itself delete source. The LOC estimates below
+already assume a substantially new implementation; no salvage savings are
+required to make them add up.
+
+## 2. Intended architecture
+
+```text
+C17 source + refine_index annotations + input/complexity description
+    |
+    v
+Existing C parser/type checker
+    |
+    v
+C# source-aware normalizer and DSL emitter
+    |
+    +--> generated program definitions and input description
+    |
+    +--> user proof file: one complexity theorem
+                 |
+                 v
+        imported Refine DSL, model, and reusable proof rules
+```
+
+Preferred initial frontend: obtain a typed C syntax tree from a pinned
+Clang-compatible compiler, potentially through JSON AST output, and consume
+it in C#. This is a proposed implementation choice, not a feature already
+validated with the installed Zig executable. Step 2 must establish that it
+works; otherwise use a suitable Clang executable or binding.
+
+Do not write a C parser from scratch. Owning the target DSL does not require
+owning the C grammar or parser.
+
+The proof-friendly source path must retain typedef identity, declarations,
+source locations, and structured control flow. It must not depend on
+recovering that information from optimized Wasm.
+
+### Two execution/proof layers, with a connection between them
+
+1. A general DSL semantics represents the requested C constructs faithfully
+   under the documented abstractions.
+2. Recognized loop patterns and reusable summaries provide the small proof
+   interface demonstrated in the experiment.
+
+These cannot become unrelated programs. Recognizing a canonical loop must
+be justified by explicit checks, or by a proved DSL-level normalization
+rule. General loops must not silently become fixed-range loops.
+
+The prototype evaluates range bounds once and uses immutable lexical
+indices. A C loop whose body changes its bound or counter cannot be
+translated that way without further reasoning.
+
+Complexity is measured in the selected DSL model, not claimed to be an
+exact instruction count for the original C compiler's output. Any
+normalization affecting charged operations must have a documented accounting
+policy; a costly computation must not disappear behind a free abstraction.
+
+## 3. Reading the estimates
+
+All LOC figures below estimate **additional handwritten code**, including
+Lean definitions/proofs, C# implementation, and focused Python/C tests.
+They exclude generated output, existing code, documentation, and third-party
+compiler/library sources. Ranges include ordinary debugging and test code,
+but are not spending limits or upper bounds on unforeseen research work.
+
+Difficulty describes reasoning and integration risk, not merely typing.
+Small is roughly under 500 LOC; medium roughly 500-1,500; large above that.
+Rows spanning these boundaries are labeled accordingly.
+
+No reliable dollar or AI-credit estimate follows from LOC. In particular,
+proof debugging can cost more than writing a larger straightforward parser
+adapter. Re-estimate after each gate, rather than treating the total as a
+fixed-price promise.
+
+## 4. Steps and estimates
+
+| Step | Deliverable | Difficulty | Size | Additional LOC | Dependencies |
+| --- | --- | --- | --- | ---: | --- |
+| 1 | Freeze source conventions and executable acceptance fixtures | Easy-medium | Small | 0-150 | Existing spec and experiment |
+| 2 | Source-aware C frontend adapter and diagnostic handling | Medium-hard | Small-medium | 400-900 | 1 |
+| 3 | Extract the experiment into reusable DSL/proof modules | Medium | Small-medium | 350-750 | 1 |
+| 4 | Translate the bounded-loop C examples automatically | Hard | Medium | 600-1,400 | 2, 3 |
+| 5 | One-command output, input descriptions, and safe proof-file generation | Medium | Small-medium | 250-600 | 4 |
+| 6 | Typed scalar expressions and complete marked-index propagation | Hard | Medium-large | 900-2,000 | Gate A |
+| 7 | Mutable control flow: general loops, switch, break/continue, return | Very hard | Medium-large | 1,100-2,500 | 6 |
+| 8 | Arrays, structs, pointer representation, layout, and memory rules | Very hard | Medium-large | 1,400-3,200 | 6 |
+| 9 | Functions, call frames, return values, and function pointers | Hard | Medium-large | 800-1,800 | 7, 8 |
+| 10 | Recursion semantics and compositional cost-proof support | Very hard | Medium-large | 900-2,400 | 9 |
+| 11 | `double` execution semantics and conversions | Hard-very hard | Medium-large | 600-2,000 | 6, 8 |
+| 12 | Project-provided `malloc` and allocation rules | Hard | Small-medium | 450-1,100 | 8, 9 |
+| 13 | General proof ergonomics and reusable bound rules | Hard | Medium-large | 600-1,600 | 7-12 |
+| 14 | Integrated regressions, fresh-example evaluation, and documentation | Medium-hard | Medium-large | 800-1,800 | 13; tests also accompany every earlier step |
+
+### Summary
+
+| Milestone | Steps | Estimated additional LOC | What it establishes |
+| --- | --- | ---: | --- |
+| A: automatic elementary workflow | 1-5 | 1,600-3,800 | C bubble sort/prefix sum become generated DSL with small completed proofs |
+| B: general control and memory | 6-8 | 3,400-7,700 | Broader expressions, mutable loops, arrays, structs, and pointer model |
+| C: calls, recursion, floating point, allocation | 9-12 | 2,750-7,300 | Remaining major requested language/runtime constructs |
+| D: usability and integration | 13-14 | 1,400-3,400 | Broader proof support and practical acceptance evaluation |
+| Total remaining | 1-14 | **9,150-22,200** | Full proposed scope, subject to the gates below |
+
+The first useful implementation is Milestone A, not completion of all
+9,000-22,000 estimated lines. The higher-risk rows may need architectural
+rework and exceed these estimates; their upper estimates are not guarantees.
+
+## 5. Detailed work and acceptance checks
+
+### Step 1: freeze conventions and fixtures
+
+Choose implementation defaults for C integer widths, signed conversions,
+struct layout, and the initial binary64 `double` target. Document the
+marked-index abstraction separately from ordinary C behavior.
+
+Specify the small input-description format: entry function, which parameter
+is the input size, array/size relationships, and the supplied Big-O function.
+Start with explicit metadata; do not require a clever inference engine.
+
+Prepare bubble sort, prefix sum, and a fresh elementary loop example as
+normal C inputs. Define what the user-facing generated file should contain.
+This closes implementation details rather than reopening the agreed goals.
+
+### Step 2: obtain and inspect a typed source tree
+
+Invoke a real C parser in C17 mode. Preserve declaration IDs, typedef names,
+types, scopes, source spans, casts, expression side effects, and diagnostics.
+Check that `refine_index` remains identifiable through declarations and
+references; type aliases must not disappear during normalization.
+
+**Check:** parse the fixtures, identify entry points and marked variables,
+and report unsupported nodes with source locations. No silent skipping.
+Confirm compiler availability and Windows invocation before writing a large
+adapter. A compiler AST is not itself the final DSL.
+
+### Step 3: package the working proof core
+
+Separate syntax, evaluator, unit-cost policy, bounds, and examples.
+Preserve the working experiment as a regression reference.
+
+Keep cost functions separate from program syntax. Supply general lemmas
+that keep unit-cost proofs simple without embedding a separate copy of the
+algorithm in the proof. Defer extra cost-model instances until the single
+initial model works end to end.
+
+The experiment uses `Nat` indices; the specification uses marked `Int`.
+Keep the initial recognized examples explicitly nonnegative, and resolve
+the general signed-index semantics in Step 6. Do not silently interpret
+negative C arithmetic as truncated natural-number subtraction.
+
+**Check:** the same two complexity proofs still kernel-check, including
+their transitive axiom dependencies. No existing admitted loop lemma may
+replace a proof.
+
+### Step 4: first automatic source-to-DSL translation
+
+Handle the declarations, array access, arithmetic, assignments, conditionals,
+and canonical nested loops used by the fixtures. Map declaration identities,
+not textual names alone, to local variables and loop binders.
+
+Recognize range-like loops only when the initializer, test, increment,
+bound stability, and absence of conflicting writes make that valid.
+Be conservative about aliasing and function side effects. Counter mutation,
+changing bounds, early exits, and effectful tests must not be silently
+normalized as the simple range form.
+
+Generate names and program definitions deterministically without checking
+for an algorithm named "bubble sort". Test an independently written loop
+example as well as the original fixtures.
+
+**Check:** compiled C and generated DSL agree on test inputs. Fill in the
+actual generated complexity proofs without editing the generated program
+or adding algorithm-specific axioms. The proofs should stay comparably
+small; exact identifier names and numerical coefficients may change.
+
+### Step 5: usable command and proof-file ownership
+
+Expose the source-aware path through a clean command in the new executable.
+Use standard C# process and file APIs; do not migrate the old Wasm command
+path. Backward compatibility is not a requirement for the revised product.
+
+Generate an imported program module and a user-owned proof file with one
+complexity theorem and all necessary supporting input definitions. Never
+overwrite a proof on regeneration. Use stable names, clear failure messages,
+and atomic output replacement so failure does not look like a fresh success.
+
+Keep annotations and metadata understandable for an ordinary C programmer.
+The theorem claims the bound; it must not assume the same bound as a premise.
+
+**Gate A:** complete the automatic bubble-sort and prefix-sum workflows,
+plus a fresh small example. If their proofs become difficult, stop language
+expansion and repair or reconsider the design first.
+
+### Step 6: typed expressions and unbounded indices
+
+Cover the selected integer widths, literals, arithmetic, comparisons,
+bit operations, casts, boolean tests, short-circuiting, and side-effecting
+expressions needed by the supported C dialect. Preserve C's evaluation
+requirements; document a valid choice where C leaves evaluation order open.
+
+Implement `refine_index` propagation through expressions, parameters,
+returns, arrays, and fields. Specify mixed marked/fixed-width conversions.
+Cases where C conversions make branch behavior differ must be explicit.
+
+**Check:** boundary-value and conversion tests, plus unchanged elementary
+complexity proofs. Operation support must have execution semantics, not
+only parse successfully.
+
+### Step 7: general control flow
+
+Add ordinary mutable `while`, `for`, and `do while`, `switch` fall-through,
+`break`, `continue`, and `return`. Model the associated control outcomes
+explicitly.
+
+General loops cannot all use the experiment's structurally recursive range
+interpreter. Use an inductive execution semantics and/or a fuelled runner,
+with proved connections and reusable invariant/iteration-bound rules.
+Interpreter fuel must not become the asymptotic cost or an input-size cap.
+
+Termination may remain an explicit input assumption. That does not justify
+assuming the desired cost bound. Keep the simple range-proof interface as
+a proved specialization rather than forcing every proof through low-level
+interpreter steps.
+
+**Gate B1:** translating a loop with a mutable bound must preserve its
+behavior, while ordinary bounded examples retain short proofs. If the
+general semantics destroys elementary proof usability, stop and repair it.
+
+### Step 8: memory, arrays, structs, and pointers
+
+Use unbounded abstract allocation identities/offsets or addresses, with
+typed values able to store fixed-width data, marked integers, and pointers.
+Specify pointer arithmetic, field/array offsets, aliasing, local lifetimes,
+and aggregate assignment. Copying an aggregate incurs per-cell work.
+
+This is more than changing the address type from `BitVec` to `Nat`.
+Unbounded marked values and pointers cannot simply be represented as
+ordinary bounded C byte strings in every context. Document the abstraction
+and test ordinary C correspondence where applicable.
+
+Validate a struct containing an index and pointer, arrays of structs,
+mutation through aliases, and address-taking. Byte-level reinterpretation
+of marked values is a separate unresolved boundary; do not silently claim
+all pointer casts work. If satisfying an expected basic use requires a
+restriction, identify it before expanding the implementation further.
+
+**Gate B2:** C/DSL memory effects agree for the accepted cases, and the
+typed heap does not make the bubble-sort proof impractical.
+
+### Step 9: functions and function pointers
+
+Implement parameters, local scopes, stack frames, value/pointer/struct
+arguments as supported by the dialect, returns, and indirect calls through
+valid internal function references. Preserve effects and charge the body,
+not just a unit call instruction.
+
+Provide a reusable interface for a proved callee bound. Callers should not
+unfold every callee's interpreter definition.
+
+**Check:** callbacks, calls mutating an array, nested calls, and passing
+function pointers through structs. Compare results and memory effects with
+C and preserve declaration identity across scopes.
+
+### Step 10: recursion
+
+Extend the execution semantics and runner to recursive and mutually
+recursive calls without introducing a finite model-wide depth limit.
+Supply induction/recurrence-style cost rules parameterized by input size.
+
+Do not promise an automatic Master Theorem solution for arbitrary recursion.
+It only applies to appropriate recurrences, and proving a recurrence
+describes the program is separate work.
+
+**Recommended risk check:** complete one small recursive complexity example
+through the supplied interface, not just a recursive execution test.
+This checks the proof design; it does not add a promise of easy automatic
+proofs for every recursive algorithm.
+
+### Step 11: `double`
+
+Model binary64 operations and comparisons, conversions, and relevant
+NaN/infinity/signed-zero behavior. Do not replace C `double` silently with
+mathematical real numbers.
+
+Assess existing Lean floating-point facilities before implementing a new
+representation. Document any native runtime trusted for concrete execution.
+Data-independent cost bounds can often be proved without unfolding the
+arithmetic's numerical internals, but its observable branch behavior must
+still be modeled and tested.
+
+**Check:** arithmetic and comparison edge cases, integer conversions, and
+an array/struct example using `double`. If available facilities are
+insufficient, re-estimate before attempting a large floating-point library.
+The estimate assumes substantial reuse, not a newly verified IEEE library.
+
+### Step 12: allocation
+
+Map the project-provided `malloc` interface to the agreed unit-cost
+reservation of fresh uninitialized storage, assuming valid requests succeed.
+Preserve sizes and allocation identities without exposing reserved-memory
+bookkeeping as user data. The abstraction is not a theorem about libc speed.
+
+Define lifetimes and how the user's no-leak condition is interpreted.
+If `free` is needed for normal examples, expose and document a consistent
+primitive rather than pretending it is already agreed or implemented.
+
+`calloc` and `realloc` remain optional extensions: zeroing and copying incur
+per-cell work. Their inclusion requires fresh estimates; they are not
+included in the mandatory total.
+
+**Check:** an allocated array and a small pointer-linked structure, including
+initialization and mutation. Uninitialized reads remain outside the
+well-behaved-input contract.
+
+### Step 13: make the broader proofs usable
+
+Supply simplification lemmas, cost summaries, composition rules, memory
+preservation facts, and concise loop/call proof rules. Add helper automation
+where it removes repeated mechanical work; do not build a universal AI
+complexity prover.
+
+Keep semantic proofs in the library and the algorithm's remaining
+mathematics in its user-facing theorem or explicit helper lemmas. Audit
+transitive axioms so an unproved library theorem cannot make a demonstration
+look complete.
+
+Keep basic complexity statements usable without a large Mathlib import.
+Provide a bridge to Mathlib's `IsBigO` for the nonnegative natural-cost
+definition, rather than assuming notation alone establishes equivalence.
+
+**Gate C:** rerun the elementary proof benchmark on generated code after
+the general semantics and memory changes. Successful execution alone is
+not enough.
+
+### Step 14: integration and first-version acceptance
+
+Keep separate tests for source parsing/lowering, DSL execution, cost
+accounting, generated Lean checks, and completed complexity proofs.
+
+Differential tests compare C and DSL observable behavior on representative
+valid inputs. Tests for costs check the DSL's specified primitive charges;
+they do not compare modeled work to wall-clock time.
+
+Ask for fresh basic C examples or use previously unshipped ones to check
+that the frontend is general rather than tailored to the demonstrations.
+Record any annotations or proof help required. Document the supported
+dialect and genuine limitations.
+
+**Final acceptance:** the user can write a basic C algorithm, run the
+translator, and complete its complexity proof themselves or with AI.
+Bubble sort's generated complexity proof must actually be completed;
+runtime comparisons cover all promised major C features. Occasional
+prototype bugs are acceptable, unsupported behavior must not be hidden,
+and no formal C-to-DSL equivalence proof is required.
+
+## 6. Work limits and stop conditions
+
+This plan does not authorize implementation by itself. When implementation
+is requested, proceed milestone by milestone, report the gate result, and
+do not use a failing milestone as a reason to expand scope.
+
+Stop and report before the next expansion if:
+
+- The frontend cannot preserve annotations or the chosen loop structure.
+- The generated elementary proofs require hand-editing the program or
+  inventing major new proof infrastructure per algorithm.
+- Pointer/index abstractions require a change to the user's expected
+  ordinary C behavior.
+- A mandatory feature requires substantial unestimated foundational work.
+- A completed proof depends on the very cost bound it claims, a hidden
+  admitted cost theorem, or vacuous input conditions.
+
+Do not silently remove requested constructs to make a gate pass. Do not
+spend effort maintaining or salvaging the old Wasm path. Retire legacy
+sources and build/test entry points through the explicit cutover described
+above; keep the successful feasibility baseline available for comparison.
+
+The project is feasible enough to justify Milestone A on the present
+evidence. The experiment does not justify promising equal proof simplicity
+for recursion, arbitrary data-dependent loops, and all other basic C
+programs. Those are the highest-risk areas in this plan.

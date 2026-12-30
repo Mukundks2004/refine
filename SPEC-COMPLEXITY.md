@@ -13,6 +13,26 @@ pre-existing RAM model. The user selects the model; the proof of concept
 needs only one fixed-width model. The tool does not need to create a new
 RAM model for each algorithm.
 
+The user writes C, the translator produces a DSL program, and proofs are
+written in Lean about that program's executions. The DSL provides explicit
+operations whose costs are defined by the RAM semantics. Alternative cost
+models may be possible later; changing costs does not automatically prove a
+new bound, and changing only uniformly comparable positive constant costs
+does not change asymptotic complexity.
+
+The project expects to own the target DSL and its translation mapping.
+Reusing a C parser or frontend is compatible with that ownership and is an
+implementation choice. The user need not choose the internal translation
+architecture. The current implementation uses Wasm, but the revised
+pipeline must preserve marked-index information; its design remains to be
+established.
+
+The implementation decision is a clean rewrite of the core and source
+translator, not an adaptation of the legacy Wasm architecture. Preserve the
+successful feasibility experiment as an acceptance reference and retain
+working toolchain setup. Legacy source retirement is an explicit
+implementation-cutover task; see `IMPLEMENTATION-PLAN.md`.
+
 ### Proposed C feature scope
 
 The user's proposed scope includes structs, functions and function pointers,
@@ -32,8 +52,9 @@ requirements for the first implementation. Support for `free` remains open.
 This is a feature list, not yet a complete C dialect specification or a
 demonstrated support guarantee. Expression rules, supported pointer
 operations and casts, and valid function-pointer targets still need precise
-definitions. The failure behavior, size arithmetic, and modeled work of
-allocation must be specified. `malloc` must not silently provide zeroed
+definitions. The initial allocation cost and success policy are specified
+below; exact size-arithmetic and layout rules still need definition.
+`malloc` must not silently provide zeroed
 contents; reading uninitialized storage is outside the valid-input contract
 unless its semantics is separately defined. If optional `calloc` or
 `realloc` support is added, account for zero-initialization or preservation
@@ -48,6 +69,23 @@ the model and reusable proof support, so the user can focus on the
 implementation's complexity proof. High-level data-structure operations
 are ordinary C implementations, not special primitives assigned the
 complexity claimed by a paper.
+
+### Valid-input assumptions
+
+The source language is C17 with the documented marked-index abstraction.
+Programs are assumed to be well behaved on the inputs under consideration:
+no out-of-bounds accesses, invalid or null-pointer dereferences, use after
+free, reads of uninitialized storage, memory leaks, or other undefined
+behavior. These are input assumptions, not additional properties the tool
+must prove. They do not assert functional correctness or supply a
+complexity proof.
+
+The user's no-leak condition does not itself settle which deallocation
+interface the project supports; that remains an allocation-design detail.
+The first abstract model assumes allocation succeeds for valid requests.
+This is an additional model assumption, not a consequence of the user's
+no-null-dereference condition. Target-specific numeric and layout rules
+must still be documented.
 
 The user supplies the complexity bound; inferring it automatically is not
 required. The tool may leave the bound and termination as clearly identified
@@ -66,11 +104,23 @@ words. The initial rule is specified below.
 The intended usability is:
 
 - A complete bubble-sort complexity analysis should be trivial or at least
-  simple for a user to produce and understand.
+  simple for a user to produce and understand, with proof work reasonably
+  comparable to a direct Lean formalization rather than made substantially
+  harder by the translation.
+- For bubble sort, an AI given one request to complete the generated proof
+  must be able to finish it without the user repairing the framework or
+  supplying missing proof infrastructure. A generated theorem that remains
+  practically unprovable does not meet the acceptance requirement.
 - A research algorithm of roughly 50 lines should be challenging but
   feasible to analyze with AI assistance.
 - Users should not have to understand generated low-level Lean code merely
   to perform routine analyses.
+
+The user can supply information reasonably available from the paper or its
+C implementation, including the claimed Big-O bound, entry function, and
+input-size description or annotations. The project must provide the
+reusable proof interface; merely providing a proof entry point is not
+sufficient if using it makes elementary proofs impractical.
 
 These are desired outcomes, not guarantees already demonstrated by the
 repository. Source-line count is not by itself a bound on analysis difficulty.
@@ -118,9 +168,10 @@ to the abstract program, not to a literal execution of the original C
 program.
 
 Unbounded addresses alone do not define dynamic allocation or linked lists.
-The model must also specify pointer representation and any allocation,
-initialization, and deallocation operations and costs before claiming
-support for dynamically allocated structures. These decisions remain open.
+The model must also specify pointer representation and allocation,
+initialization, and deallocation semantics before claiming support for
+dynamically allocated structures. Initial cost rules are given below;
+the complete representation and lifetime rules remain implementation work.
 
 ## 2. Meaning of complexity and modeled work
 
@@ -155,8 +206,52 @@ questions are recorded in `FEASIBILITY-QUESTIONS.md`.
 
 Different computational models can yield different complexity bounds, but
 only one model is required for this proof of concept. Its operations and
-costing rules, including the treatment of unbounded addresses and indices,
-remain to be specified.
+costing rules are separate from the DSL program.
+
+### First model's basic cost rules
+
+The user has delegated the choice of initial costs to the implementer.
+Choose a unit-cost model:
+
+- Each supported scalar arithmetic, comparison, or conversion operation,
+  including `double` and marked-index/address operations, costs one unit.
+- Each variable read/write, single-cell memory read/write, and primitive
+  control transfer costs one unit. Composite expressions pay for their
+  evaluated subexpressions as well as their own primitive operations.
+- Calls and returns have unit overhead each. Argument evaluation, parameter
+  binding, and execution of the function body incur their own operations.
+- Loops, recursion, array/struct copying, initialization, and data structures
+  incur the operations executed, not a single charge for the whole construct.
+  Aggregate transfers are accounted for cell by cell, not as one scalar move.
+- Reserving a fresh, disjoint, uninitialized memory block is a unit-cost
+  allocation primitive. Valid allocations are assumed to succeed in the
+  abstract model, which has no fixed memory-capacity limit. This primitive
+  models `malloc`; it does not analyze a particular system allocator.
+
+Allocation does not initialize or copy cells. If optional `calloc` or
+`realloc` is implemented, zeroing or copying must incur per-cell work; it
+must not be hidden in the allocation primitive. Deallocation support and
+precise memory-lifetime rules remain to be specified.
+
+These are theoretical machine choices, including unit-cost operations on
+unbounded indices, not wall-clock guarantees for real hardware. They are
+design decisions for the revised model, not claims about the existing
+translator's allocator behavior. Exact lowering must consistently account
+for every executed primitive under these rules.
+
+These are model defaults, not immutable rules in the DSL syntax.
+Cost functions should be configurable in code by operation, with charges
+allowed to depend on explicitly available operands or model parameters.
+For example, a later model could assign charge `n^2` to each scalar
+arithmetic operation, provided `n` is defined and passed as a fixed input-size
+parameter for the execution. A charge is a mathematical function, not the
+notation `O(n^2)` itself. Supporting input-size-dependent costs requires
+making that parameter available explicitly; it is not automatically inferred
+from an operation's operands.
+
+Changing the cost model changes the statement to prove; an existing
+complexity proof does not automatically transfer. Only the unit-cost model
+is required as the initial proof of concept.
 
 ### Operations used in research algorithms
 
@@ -174,9 +269,9 @@ The C implementation need not retain the complexity stated in the paper.
 
 Reusable lemmas about actual implementations remain compatible with this
 decision, but a dedicated data-structure library is no longer a requirement.
-The RAM's primitive costs and the treatment of allocation and initialization
-still need to be specified. This decision does not remove support for C
-structs, pointers, functions, or recursion.
+The primitive costs above apply to their implementations, including
+allocation and initialization as specified there. This decision does not
+remove support for C structs, pointers, functions, or recursion.
 
 ## 3. Desired workflow
 
@@ -186,14 +281,24 @@ structs, pointers, functions, or recursion.
    required by the eventually selected input convention.
 3. Translate the program into a Lean representation using that model.
 4. Take the complexity bound supplied by the user and generate a single
-   user-facing statement of it. Clearly identify it as assumed and identify
-   any termination and input assumptions.
+   user-facing complexity theorem with one proof placeholder to fill in.
+   Supply the translated program and supporting definitions, including
+   the input description, rather than leaving undefined names for the user.
+   Clearly identify the claim as unproved until its proof is completed and
+   identify any termination, safety, and input assumptions.
 5. The user or AI completes the complexity proof using the supplied reusable
    facts. The user may instead leave the theorem as a clearly marked
    assumption; an assumed theorem is not a verified result. For simple
    algorithms, completing the proof should be simple.
 6. Clearly report what is assumed, what is proved, and how the representation
    relates to the C program.
+
+The complexity bound is the generated theorem's claim, not also a hypothesis
+that makes the theorem trivial. One user-facing proof target is the agreed
+interface, not a guarantee of a short proof or the absence of user-written
+helper lemmas. The model and general complexity definitions are library
+facilities; program-specific definitions are generated from the source and
+the supplied input description or annotations.
 
 The model and reusable proof support should be provided beforehand, not
 recreated for each algorithm. User-written data structures are part of the
@@ -231,6 +336,38 @@ trusted assumptions:
 - The modeled cost of each operation and the cost of any compiler-generated
   checks, initialization, runtime support, or allocation.
 - The Lean definitions, proof-checking kernel, and any additional axioms.
+
+### Translation fidelity requirement
+
+A formal proof that the translated program is equivalent to its C source
+is not required. The translator is a trusted implementation component,
+but it must preserve the program's behavior under the documented
+abstraction and valid-input conditions. Wrong results, lost side effects,
+or incorrect control flow are bugs, not acceptable approximations.
+For example, a translated bubble sort must produce the same sorted array
+as its C implementation on corresponding supported inputs.
+
+The required assurance is practical prototype confidence, not a guarantee
+of zero bugs. The user accepts occasional translation bugs in short programs
+provided the implementation is reasonably expected to work. The user's
+example of failure in "1%" of random short programs is illustrative, not a
+measured reliability claim or a statistical acceptance threshold; no random
+program distribution or measurement procedure has been defined. A
+recognized mismatch remains a bug, not an intended semantic difference.
+
+The permitted differences are the explicit model choices, such as unbounded
+marked indices and addresses and abstract allocation, not arbitrary changes
+to the algorithm. Cost accounting must also follow the selected DSL
+semantics; agreement of outputs alone does not establish correct complexity
+accounting.
+
+Validation should compare concrete C executions with executions of their
+translated DSL programs on corresponding inputs, including outputs and
+observable memory updates. Tests should cover the supported constructs,
+their interactions, and boundary cases where correspondence is intended.
+DSL-level checks must separately exercise primitive costs and control-flow
+accounting. Such tests provide engineering assurance, not a universal proof
+of equivalence. The user need not prove translation fidelity per algorithm.
 
 The input contract must address undefined behavior and describe any relevant
 implementation-defined behavior. "No imports" does not by itself settle C
@@ -289,33 +426,70 @@ remain unproved. Inferring or automatically proving a bound is not required,
 so limitations on automatic complexity inference do not rule out the
 revised goal.
 
-A strong guarantee is still not established: the C-to-model relationship,
-marked-index abstraction, complete supported C scope, floating-point
-semantics, model operations, and expected output have not been settled or
-demonstrated. The current translator does not retain ordinary C typedef
-information in Wasm and does not support Wasm floating-point instructions.
-Reading C source directly is a possible alternative, not a settled design.
+However, leaving an arbitrary user's theorem unproved is different from
+passing the project's usability benchmark: the bubble-sort acceptance case
+requires an actual completed complexity proof. That proof must not depend
+on hidden, unproved algorithm-specific cost lemmas or assume the very bound
+being claimed.
 
-No evidence currently establishes that the complete desired implementation
-can be delivered or that every self-contained C program can be supported.
-Accepting an assumed complexity claim also does not verify that claim.
+The user-facing requirements are now settled sufficiently for technical
+design and implementation validation. Initial model costs, marked indices,
+the feature list, output interface, and practical assurance requirements
+are recorded above. Precise lowering, floating-point and memory semantics,
+and reusable proof support still need implementation and validation.
+The current translator does not retain ordinary C typedef information in
+Wasm and does not support Wasm floating-point instructions. Selecting and
+validating the revised source-aware pipeline is the implementer's task.
+
+The revised goal does not require universal compiler verification or zero
+bugs. It does require actual evidence that ordinary user algorithms can be
+translated and proved without repairing the framework. The bounded-loop experiment below demonstrates a limited instance of that
+workflow, not the complete pipeline. Accepting an assumed complexity claim
+does not verify that claim.
 
 ## 8. Discussion and acceptance
 
 The ordered questions and evidence needed before making a defensible
 feasibility commitment are recorded in `FEASIBILITY-QUESTIONS.md`. The user
 has not accepted an automatic-bound-only subset or a restriction to simple
-loop forms. Decisions and acceptance criteria will be added to this spec as
-they are discussed.
+loop forms. The requirements discussion is complete enough to proceed;
+technical details should not become another round of user questions unless
+they materially affect the agreed scope or workflow.
 
-At minimum, the intended goal includes a simple bubble-sort workflow and a
-representative example using structs and `double`, as well as a research-style
-example using a data structure implemented in supported C. What those workflows
-must produce, how usability will be measured, which operations and C
-constructs are covered, and how much translation assurance is required are
-still open.
+At minimum, acceptance requires a completed Lean-checked bubble-sort
+complexity proof satisfying the usability requirements above, not just
+templates or example runs. Runnable C-versus-DSL comparisons must exercise
+the other promised features, including recursion, function pointers,
+structs, arrays, `double`, and `malloc`; all those feature examples need not
+have completed complexity proofs for the first version.
+
+The practical success criterion is that a user can write a basic algorithm,
+run the tool, and complete its complexity proof themselves or with AI.
+Ordinary invented algorithms must be supported by the same general
+translation and proof interface, not just hard-coded demonstration cases.
+The user considers the completed bubble-sort proof and feature comparisons
+sufficient evidence for a first version, alongside reasonable engineering
+confidence in this general workflow.
 
 The user wants ordinary loop forms, functions, and recursion supported, not
 just a bounded-loop subset. The earlier bounded-loop proposal does not
-cover the requested scope. The required ease of optional proofs for this
-broader scope remains to be determined.
+cover the requested scope. Meeting the elementary bubble-sort benchmark
+does not establish that proofs for arbitrary research algorithms will be
+easy or that AI will always complete them.
+
+### First feasibility result
+
+On 2026-12-30, `Refine\Experiments\Feasibility.lean` demonstrated completed
+execution-complexity proofs for manually encoded bubble sort (O(n^2)) and
+prefix sum (O(n)), using the same executable high-level DSL and proved
+budget rules. Neither proof depends on `sorryAx`. The regression command
+`python -B tools\feasibility\test_feasibility.py -v` passed, checking the
+proofs and comparing 254 C/DSL execution pairs.
+
+This is a positive result for bounded, index-controlled loop proofs. It
+does not replace the current translator or finish the agreed language
+features. The experiment uses natural-number indices and pure loop bounds,
+not the complete proposed marked-`Int` C semantics. Its Big-O predicate is
+the standard eventual uniform bound stated directly over natural costs,
+rather than Mathlib's notation. Full details and limitations are recorded
+in `FEASIBILITY-QUESTIONS.md`.
