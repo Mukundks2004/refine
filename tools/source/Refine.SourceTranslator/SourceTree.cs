@@ -1,0 +1,214 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Text.Json.Nodes;
+
+namespace Refine.SourceTranslator;
+
+internal sealed class SourceTree
+{
+    private static readonly HashSet<string> Supported =
+    [
+        "TranslationUnitDecl", "TypedefDecl", "FunctionDecl", "ParmVarDecl", "VarDecl",
+        "CompoundStmt", "DeclStmt", "ForStmt", "IfStmt", "NullStmt", "BinaryOperator",
+        "CompoundAssignOperator", "UnaryOperator", "IntegerLiteral", "DeclRefExpr",
+        "ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ArraySubscriptExpr",
+    ];
+    private static readonly HashSet<string> IdProperties =
+        ["id", "previousDecl", "typeAliasDeclId", "referencedMemberDecl"];
+    private readonly string source;
+    private readonly byte[] bytes;
+    private readonly List<int> lineStarts = [0];
+    private readonly Dictionary<string, string> stableIds = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, JsonObject> declarations = new(StringComparer.Ordinal);
+    private readonly JsonObject ast;
+
+    public SourceTree(string source, JsonObject ast)
+    {
+        this.source = source;
+        bytes = File.ReadAllBytes(source);
+        for (var i = 0; i < bytes.Length; i++)
+            if (bytes[i] == '\n')
+                lineStarts.Add(i + 1);
+        this.ast = ast;
+        if (Text(ast, "kind") != "TranslationUnitDecl")
+            throw new FrontendException("compiler JSON is not a translation unit");
+        var children = Children(ast);
+        for (var i = children.Count - 1; i >= 0; i--)
+            if (children[i] is JsonObject node && node["isImplicit"]?.GetValue<bool>() == true)
+                children.RemoveAt(i);
+        RewriteIds(ast);
+        Visit(ast, Text(ast, "id"));
+        foreach (var declaration in declarations.Values.Where(n => Text(n, "kind") == "TypedefDecl"))
+            if (Text(declaration, "name") == "refine_index" && CanonicalType(declaration) != "long long")
+                Fail(declaration, "refine_index must be a typedef of long long");
+        foreach (var node in Walk(ast))
+        {
+            if (node["type"] is JsonObject type)
+                type["isIndexTypedef"] = IsIndexType(type);
+            if (Text(node, "kind") == "DeclRefExpr" &&
+                !declarations.ContainsKey(Text(node["referencedDecl"] as JsonObject, "id")))
+                Fail(node, "declaration reference could not be resolved");
+        }
+    }
+
+    public JsonObject Describe(InputDescription input)
+    {
+        var functions = declarations.Values.Where(n => Text(n, "kind") == "FunctionDecl"
+            && Text(n, "name") == input.Entry
+            && Children(n).OfType<JsonObject>().Any(c => Text(c, "kind") == "CompoundStmt")).ToArray();
+        if (functions.Length != 1)
+            throw new FrontendException($"{source}: expected exactly one definition of entry '{input.Entry}'");
+        var entry = functions[0];
+        var parameters = Children(entry).OfType<JsonObject>()
+            .Where(n => Text(n, "kind") == "ParmVarDecl").ToArray();
+        var size = parameters.SingleOrDefault(p => Text(p, "name") == input.SizeParameter);
+        var array = parameters.SingleOrDefault(p => Text(p, "name") == input.Arrays.Single().Key);
+        if (!Text(entry["type"] as JsonObject, "qualType").StartsWith("void (", StringComparison.Ordinal)
+            || parameters.Length != 2 || size is null || array is null)
+            Fail(entry, "initial entry must return void and have exactly the named size and array parameters");
+        if (size["type"]?["isIndexTypedef"]?.GetValue<bool>() != true)
+            Fail(size, "size parameter must have refine_index type (or a typedef alias)");
+        if (CanonicalType(array) != "unsigned int *")
+            Fail(array, "read_write u32 array parameter must have type unsigned int *");
+        var descriptions = new JsonArray();
+        foreach (var declaration in declarations.Values)
+        {
+            descriptions.Add(new JsonObject
+            {
+                ["id"] = Text(declaration, "id"),
+                ["kind"] = Text(declaration, "kind"),
+                ["name"] = Text(declaration, "name"),
+                ["scopeId"] = Text(declaration, "scopeId"),
+                ["type"] = declaration["type"]?.DeepClone(),
+                ["span"] = declaration["span"]?.DeepClone(),
+            });
+        }
+        return new JsonObject
+        {
+            ["formatVersion"] = 1,
+            ["stage"] = "typed-source-only",
+            ["compiler"] = "Zig 0.17.1 embedded Clang",
+            ["target"] = "wasm32-freestanding",
+            ["source"] = source,
+            ["entryId"] = Text(entry, "id"),
+            ["sizeParameterId"] = Text(size, "id"),
+            ["arrayParameterId"] = Text(array, "id"),
+            ["model"] = input.Model,
+            ["growthExponent"] = input.Complexity.Growth.Exponent,
+            ["declarations"] = descriptions,
+            ["ast"] = ast.DeepClone(),
+        };
+    }
+
+    private void RewriteIds(JsonNode? value)
+    {
+        if (value is JsonObject obj)
+        {
+            foreach (var (key, child) in obj.ToArray())
+            {
+                if (IdProperties.Contains(key) && child is JsonValue scalar &&
+                    scalar.TryGetValue<string>(out var raw))
+                {
+                    if (!stableIds.TryGetValue(raw, out var stable))
+                        stableIds.Add(raw, stable = $"n{stableIds.Count + 1}");
+                    obj[key] = stable;
+                }
+                else
+                    RewriteIds(child);
+            }
+        }
+        else if (value is JsonArray array)
+            foreach (var child in array)
+                RewriteIds(child);
+    }
+
+    private void Visit(JsonObject node, string scope)
+    {
+        var kind = Text(node, "kind");
+        if (kind.Length == 0)
+            return; // Clang uses empty child slots in ForStmt; keep them in place.
+        node["span"] = Span(node);
+        node["scopeId"] = scope;
+        if (!Supported.Contains(kind) && !kind.EndsWith("Type", StringComparison.Ordinal))
+            Fail(node, $"unsupported source node '{kind}' in the initial frontend");
+        if (kind == "VarDecl" && (scope == Text(ast, "id") || node["storageClass"] is not null))
+            Fail(node, "global/static/extern variables are not supported in the initial frontend");
+        if (node["variadic"]?.GetValue<bool>() == true ||
+            Text(node["type"] as JsonObject, "qualType").Contains("volatile", StringComparison.Ordinal))
+            Fail(node, "variadic and volatile forms are not supported in the initial frontend");
+        if (kind is "TypedefDecl" or "FunctionDecl" or "ParmVarDecl" or "VarDecl")
+            declarations.Add(Text(node, "id"), node);
+        if (kind is "TranslationUnitDecl" or "FunctionDecl" or "CompoundStmt" or "ForStmt")
+            scope = Text(node, "id");
+        foreach (var child in Children(node).OfType<JsonObject>())
+            Visit(child, scope);
+    }
+
+    private bool IsIndexType(JsonObject? type)
+    {
+        var id = Text(type, "typeAliasDeclId");
+        var seen = new HashSet<string>();
+        while (id.Length > 0 && seen.Add(id) && declarations.TryGetValue(id, out var declaration))
+        {
+            if (Text(declaration, "name") == "refine_index")
+                return true;
+            id = Text(declaration["type"] as JsonObject, "typeAliasDeclId");
+        }
+        return false;
+    }
+
+    private JsonObject? Span(JsonObject node)
+    {
+        var begin = Primary(node["range"]?["begin"] as JsonObject ?? node["loc"] as JsonObject);
+        var end = Primary(node["range"]?["end"] as JsonObject ?? node["loc"] as JsonObject);
+        if (begin?["offset"] is not JsonValue beginOffset || end?["offset"] is not JsonValue endOffset)
+            return null;
+        foreach (var point in new[] { begin, end, Primary(node["loc"] as JsonObject) })
+        {
+            var file = Text(point, "file");
+            if (file.Length > 0 && !Path.GetFullPath(file).Equals(source,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                throw new FrontendException(
+                    $"{file}:{point?["line"]}:{point?["col"]}: included declarations are not supported in the initial frontend");
+        }
+        var start = beginOffset.GetValue<int>();
+        var stop = endOffset.GetValue<int>() + (end["tokLen"]?.GetValue<int>() ?? 0);
+        if (start < 0 || stop < start || stop > bytes.Length)
+            throw new FrontendException("compiler returned a source range outside the input file");
+        var line = Line(start);
+        var endLine = Line(stop);
+        return new JsonObject
+        {
+            ["file"] = source,
+            ["offset"] = start,
+            ["endOffset"] = stop,
+            ["line"] = line + 1,
+            ["column"] = start - lineStarts[line] + 1,
+            ["endLine"] = endLine + 1,
+            ["endColumn"] = stop - lineStarts[endLine] + 1,
+        };
+    }
+
+    private int Line(int offset)
+    {
+        var index = lineStarts.BinarySearch(offset);
+        return index >= 0 ? index : ~index - 1;
+    }
+
+    private static JsonObject? Primary(JsonObject? location) =>
+        location?["expansionLoc"] as JsonObject ?? location;
+    private static string CanonicalType(JsonObject node) =>
+        Text(node["type"] as JsonObject, "desugaredQualType") is { Length: > 0 } canonical
+            ? canonical : Text(node["type"] as JsonObject, "qualType");
+    private static string Text(JsonObject? node, string key) => node?[key]?.GetValue<string>() ?? "";
+    private static JsonArray Children(JsonObject node) => node["inner"] as JsonArray ?? [];
+    private static IEnumerable<JsonObject> Walk(JsonObject node)
+    {
+        yield return node;
+        foreach (var child in Children(node).OfType<JsonObject>())
+            foreach (var nested in Walk(child))
+                yield return nested;
+    }
+    [DoesNotReturn]
+    private void Fail(JsonObject node, string message) =>
+        throw new FrontendException($"{source}:{node["span"]?["line"]}:{node["span"]?["column"]}: {message}");
+}

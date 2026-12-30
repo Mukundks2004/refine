@@ -41,8 +41,22 @@ acceptance configurations cover bubble sort, prefix sum, and increment-all.
 Validation passed: `lake build Refine` and the complete
 `tools\feasibility` unittest suite, including both existing Lean proofs,
 254 C/DSL comparisons, target ABI assertions, and 381 C acceptance runs.
-The third fixture is not yet a DSL program. **Step 2 is next; no new
-translator or generated-output workflow has been implemented.**
+The third fixture is not yet a DSL program.
+
+**Step 2's typed-source frontend is implemented.** The new package-free
+`tools\source\Refine.SourceTranslator` executable validates metadata and
+uses Zig 0.17.1's embedded Clang to emit an inspectable JSON AST report.
+All three acceptance entries parse with resolved declarations, typedef
+chains, lexical scopes, and source spans. Nine integration tests cover
+those properties, casts and side effects, deterministic IDs, the target
+ABI, and failure diagnostics. The project builds without dependency
+rebuilds; formatting is checked with `dotnet format`.
+
+This is not yet C-to-DSL translation. The initial adapter reports broader
+unimplemented constructs rather than skipping them; the current boundaries
+are in `docs\CONVENTIONS.md`. **Next is Step 3: package the working DSL and
+proof core.** Lean generation and completed generated-program proofs still
+belong to Steps 4-5.
 
 ### Decision: clean rewrite, not a salvage project
 
@@ -104,11 +118,12 @@ C# source-aware normalizer and DSL emitter
         imported Refine DSL, model, and reusable proof rules
 ```
 
-Preferred initial frontend: obtain a typed C syntax tree from a pinned
-Clang-compatible compiler, potentially through JSON AST output, and consume
-it in C#. This is a proposed implementation choice, not a feature already
-validated with the installed Zig executable. Step 2 must establish that it
-works; otherwise use a suitable Clang executable or binding.
+The initial frontend now consumes typed Clang JSON AST output in C#, using
+the embedded `-cc1` entry point of pinned Zig 0.17.1. Compiler availability,
+successful Windows invocation, typedef preservation, and matching target
+properties were verified in Step 2. The ordinary `zig cc` AST-dump driver
+was tested but failed to produce its expected object file; the selected
+embedded invocation exits successfully and does not ignore compiler errors.
 
 Do not write a C parser from scratch. Owning the target DSL does not require
 owning the C grammar or parser.
@@ -159,7 +174,7 @@ fixed-price promise.
 | Step | Deliverable | Difficulty | Size | Additional LOC | Dependencies |
 | --- | --- | --- | --- | ---: | --- |
 | 1 | Retire legacy code; freeze conventions and executable fixtures (complete) | Easy-medium | Small | 0-150 | Existing spec and experiment |
-| 2 | Source-aware C frontend adapter and diagnostic handling | Medium-hard | Small-medium | 400-900 | 1 |
+| 2 | Source-aware C frontend adapter and diagnostic handling (complete) | Medium-hard | Small-medium | 400-900 | 1 |
 | 3 | Extract the experiment into reusable DSL/proof modules | Medium | Small-medium | 350-750 | 1 |
 | 4 | Translate the bounded-loop C examples automatically | Hard | Medium | 600-1,400 | 2, 3 |
 | 5 | One-command output, input descriptions, and safe proof-file generation | Medium | Small-medium | 250-600 | 4 |
@@ -202,7 +217,8 @@ binary64 target, and a separately documented marked-index abstraction.
 The `examples\c\*.refine.json` fixtures specify entry functions, the marked
 size parameter, array/size relationships, and supplied growth functions.
 The same document defines the future generated/program-proof file split
-and ownership rules. There is no metadata parser/translator CLI yet.
+and ownership rules. Step 2 now implements metadata parsing and AST
+inspection; generated Lean output remains pending.
 
 Bubble sort and prefix sum retain their existing C reference. Increment-all
 is the fresh elementary loop fixture. The focused acceptance test compiles
@@ -210,7 +226,7 @@ and executes all three, checks target-layout assertions, and covers empty
 inputs, duplicates, reverse order, and unsigned wraparound. It is distinct
 from the preserved Lean proof/C-comparison test.
 
-### Step 2: obtain and inspect a typed source tree
+### Step 2: obtain and inspect a typed source tree (complete)
 
 Invoke a real C parser in C17 mode. Preserve declaration IDs, typedef names,
 types, scopes, source spans, casts, expression side effects, and diagnostics.
@@ -221,6 +237,26 @@ references; type aliases must not disappear during normalization.
 and report unsupported nodes with source locations. No silent skipping.
 Confirm compiler availability and Windows invocation before writing a large
 adapter. A compiler AST is not itself the final DSL.
+
+**Delivered:** a new net8.0 executable with no third-party packages, strict
+version-1 metadata validation, pinned compiler selection (`--zig`,
+`REFINE_ZIG`, or PATH), and a typed-source-only JSON report. It preserves
+Clang source structure and normalizes declaration/reference IDs, records
+lexical scopes, and adds UTF-8 byte spans. Actual typedef chains identify
+marked declarations and casts; general marked-expression propagation
+remains Step 6.
+
+**Verified:** all three fixtures, aliased marked types, shadowed locals,
+casts, compound assignments, prefix/postfix increments, macro expansion
+locations, empty `for` slots, unchanged-input determinism, source-relative
+metadata paths and paths with spaces/Unicode. Negative cases cover invalid
+C/metadata, wrong entry signatures, missing annotations/compiler, included
+declarations, and unsupported statements/declarations. Production AST
+invocation is checked against target ABI constraints.
+
+Command:
+`python -B -m unittest discover -s tools\source -p "test_*.py" -v`
+(after the documented one-time project restore).
 
 ### Step 3: package the working proof core
 

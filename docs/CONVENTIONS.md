@@ -1,21 +1,36 @@
 # Rewrite conventions and first acceptance contract
 
-This freezes the implementation defaults for Step 1. It does not claim the
-frontend or full C semantics have been implemented. `SPEC-COMPLEXITY.md`
-remains authoritative for the intended scope.
+This freezes the implementation defaults from Step 1 and documents the
+Step 2 typed-source frontend. The full DSL/C semantics and automatic Lean
+generation are not implemented. `SPEC-COMPLEXITY.md` remains authoritative
+for the intended scope.
 
 ## Concrete C target
 
 Use the Clang-compatible `wasm32-freestanding` C17 target for concrete
 reference executions and source layout. Zig 0.17.1 is the pinned reference
-compiler. A later source-tree adapter must use matching target settings,
-even if a separate Clang executable is needed to obtain its AST.
+compiler. The source-tree adapter uses the same pinned compiler and target.
 
 The target flags are:
 
 ```text
 -target wasm32-freestanding -std=c17 -fsigned-char -fno-fast-math -ffp-contract=off
 ```
+
+For AST extraction, the pinned Zig driver has a distinct invocation:
+
+```text
+zig -cc1 -triple wasm32-unknown-unknown-unknown -std=c17 -ffreestanding -ffp-contract=off -fsyntax-only -ast-dump=json SOURCE
+```
+
+This calls its embedded Clang, whose defaults on that triple are signed
+`char` and no fast math. The frontend integration suite checks target
+widths, alignment, byte order, and binary64 properties through this actual
+invocation. The ordinary `zig cc ... -ast-dump=json` route was tested but
+exited nonzero trying to move an object file that AST dumping does not
+produce. The frontend does not accept a failed compiler invocation merely
+because it emitted JSON. This direct entry point is tied to Zig 0.17.1;
+version mismatches are rejected rather than silently changing the parser.
 
 Wasm is only the portable concrete-test execution format, run with Node.js.
 It is **not** an intermediate representation for the new translator.
@@ -113,7 +128,8 @@ marked size parameter; it does not restrict the final requested C scope.
 ```
 
 Version 1 has exactly the fields shown. `entry`, `size_parameter`, and
-array keys identify actual declarations; they are not Lean expressions.
+array keys are ASCII C identifiers identifying actual declarations; they
+are not Lean expressions.
 `length_parameter` means exactly that many initialized, writable elements,
 not the array's physical capacity. The valid-input predicate also requires
 nonnegative size and well-defined C execution. A pointer need not be
@@ -126,11 +142,13 @@ polynomials. `worst_case_upper` quantifies over all valid input contents of
 each size. `unit` selects the specification's first cost policy; it is not
 a source-supplied arbitrary expression.
 
-The frontend must reject unknown versions/fields, ambiguous or absent
-declarations, mismatched parameter types, and unsupported growth forms
-with a diagnostic. Those production diagnostics belong to Step 2 and
-later integration work; the current tests exercise the supplied fixtures,
-not an implemented metadata CLI.
+The Step 2 frontend rejects unknown/duplicate/missing fields, unknown
+versions, absent entry definitions, mismatched parameter types, and
+unsupported growth forms. Initial entries must return `void` and have
+exactly the configured unsigned-int pointer and marked size parameters.
+Typedef aliases are accepted; merely writing unmarked `long long` is not
+the same as using `refine_index`. This validates metadata, not program
+safety or the claimed complexity.
 
 | Metadata file in `examples\c` | Entry | Claimed growth |
 | --- | --- | --- |
@@ -144,6 +162,46 @@ elementary C input, including unsigned wraparound. It deliberately has no
 handwritten DSL implementation yet: Step 4 must translate it generically.
 The C acceptance test checks these inputs against independent expected
 outputs; that is distinct from a generated-program or complexity proof.
+
+## Typed-source report (Step 2)
+
+The CLI accepts `[--zig PATH] INPUT.refine.json` and emits JSON on stdout.
+Compiler/metadata/source diagnostics use stderr and a nonzero exit; no
+partial report is emitted on failure. Compiler processes have a 60-second
+timeout. This is an inspection interface, not the final Lean output CLI.
+
+The report includes the target, compiler version, source path, selected
+entry/size/array declaration IDs, supplied growth exponent, declaration
+table, and typed Clang AST. Declaration IDs and references are remapped
+from compiler memory addresses to deterministic IDs for unchanged input.
+Function, compound-statement, and `for` scopes remain distinct; shadowed
+declarations are not merged by name. `previousDecl` and type-alias links
+are preserved as well.
+
+Clang's `qualType`, available `desugaredQualType`, casts, operator opcodes,
+postfix/prefix flags, and empty `for` child slots are retained. The added
+`type.isIndexTypedef` flag identifies an actual source typedef chain
+ending in `refine_index`; it is **not** complete marked-expression domain
+propagation or execution semantics. Those remain Step 6 work.
+
+Each source-bearing node has an absolute-file `span`: UTF-8 byte offsets
+(end exclusive), 1-based lines, and byte columns. Macro nodes use expansion
+locations for that span and retain original spelling/expansion information
+in Clang's `range` and `loc` fields. Type-only metadata may have a null span.
+
+The initial adapter accepts the declarations, `for`/`if`/compound statements,
+array indexing, integer literals, operators, and casts needed for the
+first workflow. It inspects the entire input translation unit, not just
+the selected entry body. Unsupported node kinds, including `while`,
+`return`, calls, and records, are reported with source locations rather
+than skipped. Globals, static/extern locals, variadic and volatile forms,
+and declarations from included files are also currently rejected.
+Ordinary macros in the single source file retain their locations.
+
+These are temporary implementation boundaries, not removals from the
+agreed final C scope. Later steps extend the AST/lowering support together.
+Parsing a loop does not establish that it is canonical, terminates, or can
+use a fixed-range DSL; Step 4 must check those conditions before lowering.
 
 ## Planned generated-file ownership and theorem
 

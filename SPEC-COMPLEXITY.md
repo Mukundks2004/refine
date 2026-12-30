@@ -411,9 +411,13 @@ not make a fixed-width C length unbounded.
 - Bubble sort, prefix sum, and increment-all have executable C acceptance
   fixtures and input/complexity metadata. Target ABI checks and 381 C
   acceptance runs pass, separately from the 254 C/DSL comparison pairs.
-- The new source-aware translator and general DSL are not implemented.
-  The preserved experiment is manually encoded and does not establish
-  support for the full marked-`Int`, memory, or C feature requirements.
+- Step 2's source-aware frontend validates metadata and produces a typed
+  Clang AST report using pinned Zig 0.17.1. Nine integration tests check
+  fixtures, source/typedef/declaration preservation, target properties,
+  and unsupported-source/failure diagnostics.
+- C-to-DSL lowering and the general DSL are not implemented. The preserved
+  experiment is manually encoded and does not establish support for the
+  full marked-`Int`, memory, or C feature requirements.
 
 This is a verified starting baseline, not yet the automatic complexity
 workflow described in Sections 1 and 3.
