@@ -629,12 +629,141 @@ def initial : State := { mem := fun _ => 3, locals := fun _ => 0 }
                               "output": [expected[n - 1]] + [3] * (n - 1), "cost": 0}
                              for n in (1, 2)]
                     self.compare_c(cases, [source], directory)
-            metadata, _ = self.make_input(
-                directory, "typedef long long refine_index;\n"
-                "void sample(unsigned *values, refine_index n) {\n"
-                "switch (n) { if (n) { case 1: values[0] = 1; } }\n}",
-            )
-            self.assertIn("switch labels nested", self.emit(metadata, expected=1))
+
+    def test_switch_jumps_into_conditionals_and_loops(self):
+        bodies = [
+            """unsigned t = 0;
+  switch (n) {
+    case 1: values[0] += 10;
+      if (++t) { case 2: values[0] += 2; }
+      else { case 3: values[0] += 3; }
+      values[0] += t; break;
+    default: values[0] += 8;
+  }""",
+            """refine_index i = 0;
+  switch (n) {
+    case 1: while (i < 3) {
+      values[0]++;
+      case 2: values[0] += 2;
+      if (i++ == 0) continue;
+      case 3: values[0] += 4;
+    }
+    values[0] += 8; break;
+    default: values[0] += 16;
+  }""",
+            """refine_index i = 0;
+  switch (n) {
+    case 1: do {
+      values[0]++;
+      case 2: values[0] += 2;
+      if (i++ == 0) continue;
+      case 3: values[0] += 4;
+    } while (i < 2);
+    values[0] += 8; break;
+    default: values[0] += 16;
+  }""",
+            """refine_index i = 1;
+  switch (n) {
+    case 1: for (i = 0; i < 3; i++) {
+      values[0]++;
+      case 2: values[0] += 2;
+      if (i == 1) continue;
+      case 3: values[0] += 4;
+    }
+    values[0] += 8; break;
+    default: values[0] += 16;
+  }""",
+            """switch (n) {
+    case 1: while (1) {
+      case 2: switch (values[0] % 2) {
+        case 0: values[0]++; break;
+        default: values[0] += 2;
+      }
+      values[0] += 4; break;
+    }
+    values[0] += 8; break;
+    default: values[0] += 16;
+  }""",
+            """switch (n) {
+    case 1:
+      switch (values[0] % 3) {
+        if (n) { case 0: values[0]++; }
+        else { default: values[0] += 2; }
+      }
+      break;
+    default: values[0] += 16;
+  }""",
+        ]
+        self.check_switch_jump_cases(bodies, [[3] * n for n in range(1, 6)])
+
+    def test_switch_jump_label_edge_cases(self):
+        bodies = [
+            """switch (n) {
+    while (1) { case 1: case 2: values[0] += 5; break; }
+    break;
+    default: values[0]++;
+  }""",
+            """switch (n) {
+    if (n) { case 1: values[0]++; }
+  }
+  values[0] += 2;""",
+            """switch (n) {
+    case 1:
+      switch (values[0] % 3) {
+        if (n) { case 0: values[0]++; }
+        else { default: values[0] += 2; }
+      }
+      break;
+    default: values[0] += 16;
+  }""",
+        ]
+        self.check_switch_jump_cases(bodies, [[4], [3, 3], [3, 3, 3]])
+
+    def check_switch_jump_cases(self, bodies, inputs):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        with tempfile.TemporaryDirectory(prefix="refine-switch-jump-") as directory:
+            for body in bodies:
+                with self.subTest(body=body):
+                    metadata, source = self.make_input(
+                        directory, "typedef long long refine_index;\n"
+                        "void sample(unsigned *values, refine_index n) {\n" + body + "\n}",
+                    )
+                    generated = self.emit(metadata)
+                    self.assertIn(".switchJump", generated)
+                    script = Path(directory) / "Generated.lean"
+                    script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def inputs : List (List (BitVec 32)) := """ + json.dumps(inputs) + """
+def cases : IO Unit := do
+  for values in inputs do
+    let initial : State := { mem := fun i => values[i]?.getD 0, locals := fun _ => 0 }
+    match Flow.execute unitCost values.length [] 1024 program initial,
+          Flow.execute unitCost values.length [] 512 program initial with
+    | some result, some other =>
+      let output := (List.range values.length).map (fun i => (result.state.mem i).toNat)
+      let otherOutput := (List.range values.length).map (fun i => (other.state.mem i).toNat)
+      if output != otherOutput || result.cost != other.cost ||
+          decide (result.control ≠ other.control) then
+        throw (IO.userError "fuel changed the execution result")
+      IO.println s!"JUMP|{values.map BitVec.toNat}|{output}|{result.cost}"
+    | _, _ => throw (IO.userError "insufficient test fuel")
+#eval cases
+""", encoding="utf-8")
+                    checked = subprocess.run(
+                        [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                        text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                    cases = []
+                    for line in checked.stdout.splitlines():
+                        if line.startswith("JUMP|"):
+                            _, values, result, cost = line.split("|")
+                            cases.append({"entry": "sample", "input": json.loads(values),
+                                          "output": json.loads(result), "cost": int(cost)})
+                    self.assertEqual([case["input"] for case in cases], inputs)
+                    self.compare_c(cases, [source], directory)
 
     def test_names_and_claimed_growth_do_not_select_the_program(self):
         with tempfile.TemporaryDirectory(prefix="refine-identity-") as directory:

@@ -8,6 +8,8 @@ inductive Flow where
   | branch : Scalar → Flow → Flow → Flow
   | loop : Bool → Option Scalar → Flow → Flow → Flow
   | switch : Scalar → List (Option Scalar × Flow) → Flow
+  | label : Nat → Flow → Flow
+  | switchJump : Scalar → List (Option Scalar × Nat) → Flow → Flow
   | breakFlow | continueFlow | returnFlow
 
 namespace Flow
@@ -30,8 +32,8 @@ def findCase (n : Nat) (env : List Nat) (state : State) (value : Int) :
   | entry :: rest =>
     match entry.1 with
     | none => findCase n env state value rest
-    | some label =>
-      if (label.eval n env state).2 = value then some (entry :: rest)
+    | some key =>
+      if (key.eval n env state).2 = value then some (entry :: rest)
       else findCase n env state value rest
 
 def findDefault : List (Option Scalar × Flow) → List (Option Scalar × Flow)
@@ -42,6 +44,29 @@ def findDefault : List (Option Scalar × Flow) → List (Option Scalar × Flow)
 def selectedCases (n : Nat) (env : List Nat) (state : State) (value : Int)
     (cases : List (Option Scalar × Flow)) : List (Option Scalar × Flow) :=
   (findCase n env state value cases).getD (findDefault cases)
+
+def containsLabel (target : Nat) : Flow → Bool
+  | .seq a b => containsLabel target a || containsLabel target b
+  | .branch _ yes no => containsLabel target yes || containsLabel target no
+  | .loop _ _ body _ => containsLabel target body
+  | .label id body => id == target || containsLabel target body
+  | _ => false
+
+def findTarget (n : Nat) (env : List Nat) (state : State) (value : Int) :
+    List (Option Scalar × Nat) → Option Nat
+  | [] => none
+  | (none, _) :: rest => findTarget n env state value rest
+  | (some key, target) :: rest =>
+    if (key.eval n env state).2 = value then some target else findTarget n env state value rest
+
+def defaultTarget : List (Option Scalar × Nat) → Option Nat
+  | [] => none
+  | (none, target) :: _ => some target
+  | _ :: rest => defaultTarget rest
+
+def selectedTarget (n : Nat) (env : List Nat) (state : State) (value : Int)
+    (cases : List (Option Scalar × Nat)) : Option Nat :=
+  (findTarget n env state value cases).orElse fun _ => defaultTarget cases
 
 mutual
 
@@ -94,6 +119,17 @@ def execute (model : CostModel) (n : Nat) (env : List Nat) :
     some ⟨result.state, control,
       test.work model n + model.charge n .branch +
         cases.length * model.charge n .wordEq + result.cost⟩
+  | fuel + 1, .label _ body, state => execute model n env fuel body state
+  | fuel + 1, .switchJump test cases body, state => do
+    let tested := test.eval n env state
+    let cost := test.work model n + model.charge n .branch +
+      cases.length * model.charge n .wordEq
+    match selectedTarget n env tested.1 tested.2 cases with
+    | none => some ⟨tested.1, .normal, cost⟩
+    | some target =>
+      let result ← enter model n env fuel target body tested.1
+      let control := if result.control = .breakFlow then Control.normal else result.control
+      some ⟨result.state, control, cost + result.cost⟩
   | _ + 1, .breakFlow, state =>
     some ⟨state, .breakFlow, model.charge n .branch⟩
   | _ + 1, .continueFlow, state =>
@@ -111,6 +147,44 @@ def executeCases (model : CostModel) (n : Nat) (env : List Nat) :
       let next ← executeCases model n env fuel rest first.state
       some (next.addCost first.cost)
     else some first
+
+def enter (model : CostModel) (n : Nat) (env : List Nat) :
+    Nat → Nat → Flow → State → Option Result
+  | 0, _, _, _ => none
+  | fuel + 1, target, .label id body, state =>
+    if id = target then execute model n env fuel body state
+    else enter model n env fuel target body state
+  | fuel + 1, target, .seq a b, state => do
+    if containsLabel target a then
+      let first ← enter model n env fuel target a state
+      if first.control = .normal then
+        let second ← execute model n env fuel b first.state
+        some (second.addCost first.cost)
+      else some first
+    else if containsLabel target b then
+      enter model n env fuel target b state
+    else none
+  | fuel + 1, target, .branch _ yes no, state =>
+    if containsLabel target yes then enter model n env fuel target yes state
+    else if containsLabel target no then enter model n env fuel target no state
+    else none
+  | fuel + 1, target, .loop _ test body step, state => do
+    if containsLabel target body then
+      let iteration ← enter model n env fuel target body state
+      match iteration.control with
+      | .breakFlow => some ⟨iteration.state, .normal, iteration.cost⟩
+      | .returnFlow => some iteration
+      | .normal | .continueFlow =>
+        let next ← execute model n env fuel step iteration.state
+        let spent := iteration.cost + next.cost + model.charge n .rangeStep
+        match next.control with
+        | .breakFlow => some ⟨next.state, .normal, spent⟩
+        | .returnFlow => some ⟨next.state, .returnFlow, spent⟩
+        | .normal | .continueFlow =>
+          let rest ← execute model n env fuel (.loop false test body step) next.state
+          some (rest.addCost spent)
+    else none
+  | _ + 1, _, _, _ => none
 
 end
 
@@ -139,12 +213,22 @@ private theorem execute_succ_and_cases (model : CostModel) (n : Nat) (env : List
       (∀ program state, ExecutionExtends (execute model n env fuel program state)
         (execute model n env (fuel + 1) program state)) ∧
       (∀ cases state, ExecutionExtends (executeCases model n env fuel cases state)
-        (executeCases model n env (fuel + 1) cases state)) := by
+        (executeCases model n env (fuel + 1) cases state)) ∧
+      (∀ target program state, ExecutionExtends (enter model n env fuel target program state)
+        (enter model n env (fuel + 1) target program state)) := by
   intro fuel
   induction fuel with
-  | zero => constructor <;> intro _ _ result h <;> simp [execute, executeCases] at h
+  | zero =>
+    constructor
+    · intro _ _ result h
+      simp [execute] at h
+    · constructor
+      · intro _ _ result h
+        simp [executeCases] at h
+      · intro _ _ _ result h
+        simp [enter] at h
   | succ fuel ih =>
-    obtain ⟨ihe, ihc⟩ := ih
+    obtain ⟨ihe, ihc, ihj⟩ := ih
     constructor
     · intro program state
       cases program <;> simp only [execute]
@@ -178,20 +262,87 @@ private theorem execute_succ_and_cases (model : CostModel) (n : Nat) (env : List
             | exact extends_refl _
             | exact bind_extends (ihe _ next.state) (fun _ => extends_refl _)
       case switch test cases => exact bind_extends (ihc _ _) (fun _ => extends_refl _)
+      case label id body => exact ihe body state
+      case switchJump test cases body =>
+        cases h : selectedTarget n env (test.eval n env state).1
+            (test.eval n env state).2 cases with
+        | none =>
+          simp only [h]
+          exact extends_refl _
+        | some target =>
+          simp only [h]
+          exact bind_extends (ihj target body _) (fun _ => extends_refl _)
       case breakFlow => exact extends_refl _
       case continueFlow => exact extends_refl _
       case returnFlow => exact extends_refl _
-    · intro cases state
-      cases cases <;> simp only [executeCases]
-      case nil => exact extends_refl _
-      case cons head tail =>
-        apply bind_extends (ihe head.2 state)
-        intro first
-        by_cases h : first.control = .normal
-        · simp only [h, ite_true]
-          exact bind_extends (ihc tail first.state) (fun _ => extends_refl _)
-        · simp only [h, ite_false]
-          exact extends_refl _
+    · constructor
+      · intro cases state
+        cases cases <;> simp only [executeCases]
+        case nil => exact extends_refl _
+        case cons head tail =>
+          apply bind_extends (ihe head.2 state)
+          intro first
+          by_cases h : first.control = .normal
+          · simp only [h, ite_true]
+            exact bind_extends (ihc tail first.state) (fun _ => extends_refl _)
+          · simp only [h, ite_false]
+            exact extends_refl _
+      · intro target program state
+        cases program <;> simp only [enter]
+        case atom => exact extends_refl _
+        case seq a b =>
+          by_cases ha : containsLabel target a
+          · simp only [ha, ite_true]
+            apply bind_extends (ihj target a state)
+            intro first
+            by_cases hc : first.control = .normal
+            · simp only [hc, ite_true]
+              exact bind_extends (ihe b first.state) (fun _ => extends_refl _)
+            · simp only [hc, ite_false]
+              exact extends_refl _
+          · simp only [ha, ite_false]
+            by_cases hb : containsLabel target b
+            · simp only [hb, ite_true]
+              exact ihj target b state
+            · simp only [hb, ite_false]
+              exact extends_refl _
+        case branch test yes no =>
+          by_cases hy : containsLabel target yes
+          · simp only [hy, ite_true]
+            exact ihj target yes state
+          · simp only [hy, ite_false]
+            by_cases hn : containsLabel target no
+            · simp only [hn, ite_true]
+              exact ihj target no state
+            · simp only [hn, ite_false]
+              exact extends_refl _
+        case loop first test body step =>
+          by_cases hb : containsLabel target body
+          · simp only [hb, ite_true]
+            apply bind_extends (ihj target body state)
+            intro iteration
+            cases hc : iteration.control <;> simp only [hc]
+            all_goals first
+            | exact extends_refl _
+            | apply bind_extends (ihe step iteration.state)
+              intro next
+              cases hnext : next.control <;> simp only [hnext]
+              all_goals first
+              | exact extends_refl _
+              | exact bind_extends (ihe _ next.state) (fun _ => extends_refl _)
+          · simp only [hb, ite_false]
+            exact extends_refl _
+        case switch => exact extends_refl _
+        case label id body =>
+          by_cases h : id = target
+          · simp only [h, ite_true]
+            exact ihe body state
+          · simp only [h, ite_false]
+            exact ihj target body state
+        case switchJump => exact extends_refl _
+        case breakFlow => exact extends_refl _
+        case continueFlow => exact extends_refl _
+        case returnFlow => exact extends_refl _
 
 theorem execute_more (model : CostModel) (n : Nat) (env : List Nat)
     (program : Flow) (state : State) (result : Result) {fuel more : Nat}

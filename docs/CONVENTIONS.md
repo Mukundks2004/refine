@@ -224,8 +224,9 @@ text with CRLF normalized to LF, making artifacts checkout-independent.
 Current statements include compound/null statements, scalar local
 declarations and expressions, branches, direct writes to the configured
 u32 array, general loops, `switch`, `break`, `continue`, and `return`.
-Labels nested inside conditionals or loops are rejected. Declaration IDs distinguish
-shadowed locals and lexical counters.
+Switch labels may be nested inside conditionals or loops; dispatch enters
+the selected label without evaluating skipped conditions or loop initialization.
+Declaration IDs distinguish shadowed locals and lexical counters.
 
 Stage 6 additionally supports pure u32 subtraction, multiplication,
 division/remainder, bitwise AND/OR/XOR/NOT, and shifts. Division by zero
@@ -365,8 +366,6 @@ and decreasing-rank rule for loops whose body and step complete normally.
 `Flow.execute_more` and `Flow.execute_deterministic` theorems establish
 fuel stability and uniqueness of successful results, and
 `Flow.atom_complexity_iff` connects the existing bounded DSL to `Flow`.
-Broader proof
-ergonomics remain in progress.
 
 General-loop conditions charge their conservative scalar work and a
 `rangeCheck`; continuing iterations also charge `rangeStep`. A `switch`

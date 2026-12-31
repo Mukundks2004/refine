@@ -437,12 +437,12 @@ not make a fixed-width C length unbounded.
   scheduled in Steps 8 and 9, respectively. The marked-index rule above
   remains a full requirement, not a feature-scope reduction.
   See `docs\CONVENTIONS.md` for current boundaries.
-- Step 7 is in progress: a separate fuelled general-control path supports
-  mutable loops and structured transfers, while general-flow bounds do not
-  establish termination. Fuel stability and invariant-based bounds are
-  proved, and a generated mutable-loop proof passes. Switch labels nested
-  in conditionals or loops remain unsupported; mutable array indices remain
-  Step 8 work.
+- Step 7 is complete for the supported control-flow slice: a separate fuelled
+  general-control path supports mutable loops, structured transfers, and
+  switch labels nested in conditionals or loops. Fuel stability and
+  invariant-based bounds are proved, and a generated mutable-loop proof
+  passes. General-flow bounds do not establish termination; mutable array
+  indices remain Step 8 work.
 - Full marked-`Int` propagation, typed memory, and the broader C
   requirements remain later work. The bounded lowering is not evidence
   that the full proposed language already works.

@@ -221,17 +221,22 @@ end {self.module}
 
     def test_switch_workspace_generated_program_builds(self):
         self.require_lean()
-        metadata, _ = self.make_input(
-            self.directory, "typedef long long refine_index;\n"
-            "void sample(unsigned *values, refine_index n) {\n"
-            " switch (n) { case 1: values[0]++; break; default: return; }\n}\n",
-        )
-        self.generate(metadata)
-        built = subprocess.run(
-            [shutil.which("lake"), "build", self.module + ".Generated"],
-            cwd=frontend.ROOT, capture_output=True, text=True, encoding="utf-8", timeout=300,
-        )
-        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        bodies = [
+            "switch (n) { case 1: values[0]++; break; default: return; }",
+            "switch (n) { if (n) { case 1: values[0]++; } else { default: return; } }",
+        ]
+        for body in bodies:
+            with self.subTest(body=body):
+                metadata, _ = self.make_input(
+                    self.directory, "typedef long long refine_index;\n"
+                    "void sample(unsigned *values, refine_index n) {\n" + body + "\n}\n",
+                )
+                self.generate(metadata)
+                built = subprocess.run(
+                    [shutil.which("lake"), "build", self.module + ".Generated"],
+                    cwd=frontend.ROOT, capture_output=True, text=True, encoding="utf-8", timeout=300,
+                )
+                self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
 
     def test_proof_preservation_and_failed_generation(self):
         metadata, source = self.sample()

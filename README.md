@@ -5,7 +5,7 @@ proof-friendly Lean DSL for running-time analysis under a RAM cost model.
 The user supplies a proposed complexity bound and completes one Lean
 complexity theorem.
 
-**Current status: Step 6 complete; Step 7 in progress.** The typed C
+**Current status: Step 7 complete for its supported scope.** The typed C
 frontend generates Lean DSL programs for the three acceptance algorithms.
 Completed Lean proofs establish O(n^2) for the generated bubble sort and
 O(n) for generated prefix sum and increment-all, for arbitrary input sizes.
@@ -81,7 +81,7 @@ python -B tools\feasibility\test_feasibility.py FeasibilityTests.test_reusable_c
 The test checks proof axioms, primitive/branch/loop costs, and exact
 output/cost agreement with the preserved experiment. The initial range
 indices are nonnegative naturals; marked scalar locals use `Int`. General
-control is being added in Step 7; memory and function propagation remain in Steps 8-9. See
+control is supported by Step 7; memory and function propagation remain in Steps 8-9. See
 `docs\CONVENTIONS.md` for the library and cost-policy boundaries.
 
 ## Inspect a C input
@@ -155,7 +155,7 @@ complexity theorems; they are not their input-size domain.
 Step 5 preserves the small-proof interface through the usable command
 workflow. Step 6 supports scalar expressions and marked locals. General-flow
 complexity proofs bound terminating executions and do not establish termination;
-their invariant proof support is still in progress.
+reusable invariant and decreasing-rank rules support loop proofs.
 Marked arrays/fields and function parameters/returns are planned for
 Steps 8 and 9. The supported slice and limits are in `docs\CONVENTIONS.md`. Legacy
 sources remain recoverable in Git history.
