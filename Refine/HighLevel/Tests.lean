@@ -36,6 +36,27 @@ def loadPriced : CostModel where
 #guard (run loadPriced 2 [] copyFirst (inputState [9, 0])).2 == 6
 #guard (run loadPriced 5 [] copyFirst (inputState [9, 0])).2 == 9
 #guard ((run loadPriced 5 [] copyFirst (inputState [9, 0])).1.mem 1).toNat == 9
+#guard Test.work unitCost 0 (.nonzero (.const 3)) == 2
+#guard Test.work unitCost 0 (.and (.nonzero (.const 0)) (.nonzero (.const 1))) == 5
+
+def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
+def skippedIncrement : Scalar :=
+  .and (.const 0) (.increment (.word 0) 32 false false true)
+
+#guard ((skippedIncrement.eval 0 [] zeroState).1.locals 0).toNat == 0
+#guard skippedIncrement.work unitCost 0 == 7
+#guard scalarCast 8 true 255 == -1
+#guard scalarCast 16 false (-1) == 65535
+#guard scalarCast 64 false (-1) == 18446744073709551615
+#guard scalarCast 1 false 2 == 1
+#guard ((Scalar.indexBinary .add (.index .size) (.const 1)).eval
+  18446744073709551616 [] zeroState).2 == 18446744073709551617
+
+def indexPriced : CostModel where
+  charge := fun _ op => if op = .indexAdd then 7 else 1
+
+#guard Scalar.work indexPriced 0 (.indexBinary .add (.index .size) (.const 1)) == 9
+#guard Scalar.work indexPriced 0 (.binary .add (.const 1) (.const 1)) == 3
 
 def checkReference : IO Unit := do
   let programs :=

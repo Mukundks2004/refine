@@ -8,6 +8,7 @@ namespace Refine.SourceTranslator;
 
 internal static class Program
 {
+    private const int AstMaxDepth = 512;
     private const string Usage =
         "Usage:\n" +
         "  refine generate INPUT.refine.json [--name NAME] [--zig PATH]\n" +
@@ -71,7 +72,10 @@ internal static class Program
                 "-ffreestanding", "-ffp-contract=off",
                 "-fsyntax-only", "-ast-dump=json", source,
             ]);
-            var ast = JsonNode.Parse(parsed.Output) as JsonObject
+            var ast = JsonNode.Parse(parsed.Output, documentOptions: new JsonDocumentOptions
+            {
+                MaxDepth = AstMaxDepth + 4,
+            }) as JsonObject
                 ?? throw new FrontendException("compiler did not return a JSON translation unit");
             var tree = new SourceTree(source, ast);
             var report = tree.Describe(input);
@@ -82,7 +86,11 @@ internal static class Program
                     metadataPath, source, metadataHash, sourceHash);
             else
                 Console.Write(emitLean ? new LeanEmitter(report).Emit(input)
-                    : report.ToJsonString(new JsonSerializerOptions { WriteIndented = true }) + "\n");
+                    : report.ToJsonString(new JsonSerializerOptions
+                    {
+                        WriteIndented = true,
+                        MaxDepth = AstMaxDepth,
+                    }) + "\n");
             return 0;
         }
         catch (Exception ex) when (ex is FrontendException or JsonException or IOException

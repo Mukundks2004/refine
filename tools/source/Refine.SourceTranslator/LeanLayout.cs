@@ -10,7 +10,8 @@ internal static class LeanLayout
         var parentheses = new Stack<bool>();
         var indent = 2;
         var column = indent;
-        string[] constructors = [".account ", ".forRange ", ".seq ", ".ite ", ".set ", ".store ", ".skip"];
+        string[] constructors = [".account ", ".forRange ", ".seq ", ".ite ", ".set ", ".store ",
+            ".scalarIf ", ".scalarEval ", ".scalarStore ", ".skip"];
         void NewLine()
         {
             result.Append('\n').Append(' ', indent);

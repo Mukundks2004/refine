@@ -7,12 +7,13 @@ using System.Text.Json.Nodes;
 
 namespace Refine.SourceTranslator;
 
-internal sealed class LeanEmitter(JsonObject report)
+internal sealed partial class LeanEmitter(JsonObject report)
 {
     private sealed record Scope(List<string> Binders, List<Affine> Facts);
     private sealed record Value(string Text, List<string> Events);
     private sealed record IndexValue(Affine Form, List<string> Events);
     private readonly Dictionary<string, int> slots = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> indexSlots = new(StringComparer.Ordinal);
     private readonly string sizeId = Text(report, "sizeParameterId");
     private readonly string arrayId = Text(report, "arrayParameterId");
     private readonly string source = Text(report, "source");
@@ -23,7 +24,18 @@ internal sealed class LeanEmitter(JsonObject report)
             ?? throw new FrontendException("missing typed source tree");
         var entry = Walk(ast).Single(n => Text(n, "id") == Text(report, "entryId"));
         var body = Kids(entry).Single(n => Kind(n) == "CompoundStmt");
-        var command = Statement(body, new([], [Affine.Variable(sizeId)]));
+        string command;
+        try
+        {
+            command = Statement(body, new([], [Affine.Variable(sizeId)]));
+        }
+        catch (FrontendException)
+        {
+            slots.Clear();
+            indexSlots.Clear();
+            scalarMode = true;
+            command = Statement(body, new([], [Affine.Variable(sizeId)]));
+        }
         if (targetNamespace is not null)
             command = LeanLayout.Format(command);
         var ns = targetNamespace ?? $"Refine.Generated.F_{input.Entry}";
@@ -58,6 +70,8 @@ internal sealed class LeanEmitter(JsonObject report)
 
     private string Statement(JsonObject node, Scope scope)
     {
+        if (scalarMode)
+            return ScalarStatement(node, scope);
         var children = Kids(node);
         switch (Kind(node))
         {
@@ -68,6 +82,15 @@ internal sealed class LeanEmitter(JsonObject report)
             case "TypedefDecl":
                 return ".skip";
             case "VarDecl":
+                if (node["type"]?["isIndexTypedef"]?.GetValue<bool>() == true)
+                {
+                    var indexSlot = indexSlots.Count;
+                    indexSlots.Add(Text(node, "id"), indexSlot);
+                    if (children.Length == 0)
+                        return Account(["localWrite"], ".skip");
+                    var indexInitial = Signed(children.Single(), scope);
+                    return Account(indexInitial.Events, $".setIndex {indexSlot} ({indexInitial.Text})");
+                }
                 if (Canonical(node) != "unsigned int")
                     Fail(node, "only u32 locals and canonical refine_index loop counters can be lowered");
                 var slot = slots.Count;
@@ -84,9 +107,12 @@ internal sealed class LeanEmitter(JsonObject report)
                 var yes = Statement(children[1], scope);
                 var no = children.Length == 3 ? Statement(children[2], scope) : ".skip";
                 var condition = Bare(children[0]);
-                if (Kind(condition) != "BinaryOperator" ||
+                if (Marked(condition, scope) || Kind(condition) != "BinaryOperator" ||
                     Text(condition, "opcode") is not ("<" or ">" or "<=" or ">="))
-                    Fail(condition, "initial conditions require a pure u32 comparison");
+                {
+                    var test = Condition(condition, scope);
+                    return Account(test.Events, $".ite ({test.Text}) ({yes}) ({no})");
+                }
                 var operands = Kids(condition);
                 var left = Word(operands[0], scope);
                 var right = Word(operands[1], scope);
@@ -98,6 +124,14 @@ internal sealed class LeanEmitter(JsonObject report)
             case "BinaryOperator" when Text(node, "opcode") == "=":
             case "CompoundAssignOperator" when Text(node, "opcode") == "+=":
                 var args = Kids(node);
+                var targetId = Reference(args[0]);
+                if (indexSlots.TryGetValue(targetId, out var indexTarget))
+                {
+                    var indexRhs = Signed(args[1], scope);
+                    var expression = Kind(node) == "CompoundAssignOperator"
+                        ? $".add (.local {indexTarget}) ({indexRhs.Text})" : indexRhs.Text;
+                    return Account(indexRhs.Events, $".setIndex {indexTarget} ({expression})");
+                }
                 var rhs = Word(args[1], scope);
                 if (Kind(node) == "CompoundAssignOperator")
                 {
@@ -109,6 +143,8 @@ internal sealed class LeanEmitter(JsonObject report)
                 return Write(args[0], rhs, scope);
             case "UnaryOperator" when Text(node, "opcode") == "++":
                 var target = Kids(node).Single();
+                if (indexSlots.TryGetValue(Reference(target), out var incremented))
+                    return $".setIndex {incremented} (.add (.local {incremented}) (.const 1))";
                 var value = Word(target, scope);
                 return Write(target, new($".add ({value.Text}) (.const 1)", value.Events), scope);
             default:
@@ -202,10 +238,147 @@ internal sealed class LeanEmitter(JsonObject report)
                 var left = Word(children[0], scope);
                 var right = Word(children[1], scope);
                 return new($".add ({left.Text}) ({right.Text})", [.. left.Events, .. right.Events]);
+            case "BinaryOperator" when Canonical(node) == "unsigned int":
+                var operation = Text(node, "opcode") switch
+                {
+                    "-" => "sub",
+                    "*" => "mul",
+                    "/" => "div",
+                    "%" => "rem",
+                    "&" => "bitAnd",
+                    "|" => "bitOr",
+                    "^" => "bitXor",
+                    "<<" => "shiftLeft",
+                    ">>" => "shiftRight",
+                    _ => "",
+                };
+                if (operation.Length == 0)
+                    Fail(node, "unsupported u32 binary operation");
+                var a = Word(children[0], scope);
+                var b = Word(children[1], scope);
+                return new($".binary .{operation} ({a.Text}) ({b.Text})", [.. a.Events, .. b.Events]);
+            case "UnaryOperator" when Text(node, "opcode") == "~" && Canonical(node) == "unsigned int":
+                var operand = Word(children.Single(), scope);
+                return new($".bitNot ({operand.Text})", operand.Events);
+            case "UnaryOperator" when Text(node, "opcode") == "-" && Canonical(node) == "unsigned int":
+                var negative = Word(children.Single(), scope);
+                return new($".binary .sub (.const 0) ({negative.Text})", negative.Events);
             default:
                 Fail(node, "unsupported or effectful u32 expression");
                 return new("", []);
         }
+    }
+
+    private Value Condition(JsonObject node, Scope scope)
+    {
+        node = Bare(node);
+        var children = Kids(node);
+        if (Kind(node) == "UnaryOperator" && Text(node, "opcode") == "!")
+        {
+            var inner = Condition(children.Single(), scope);
+            return new($".not ({inner.Text})", inner.Events);
+        }
+        if (Kind(node) == "BinaryOperator")
+        {
+            var op = Text(node, "opcode");
+            if (op is "&&" or "||")
+            {
+                var left = Condition(children[0], scope);
+                var right = Condition(children[1], scope);
+                return new($".{(op == "&&" ? "and" : "or")} ({left.Text}) ({right.Text})",
+                    [.. left.Events, .. right.Events]);
+            }
+            if (op is "<" or ">" or "<=" or ">=" or "==" or "!=")
+            {
+                if (Marked(node, scope))
+                {
+                    var signedLeft = Signed(children[0], scope);
+                    var signedRight = Signed(children[1], scope);
+                    if (op is ">" or "<=") (signedLeft, signedRight) = (signedRight, signedLeft);
+                    var signedTest = $".{(op is "==" or "!=" ? "indexEq" : "indexLt")} " +
+                        $"({signedLeft.Text}) ({signedRight.Text})";
+                    if (op is "<=" or ">=" or "!=") signedTest = $".not ({signedTest})";
+                    return new(signedTest, [.. signedLeft.Events, .. signedRight.Events]);
+                }
+                var left = Word(children[0], scope);
+                var right = Word(children[1], scope);
+                if (op is ">" or "<=") (left, right) = (right, left);
+                var test = $".{(op is "==" or "!=" ? "eq" : "lt")} ({left.Text}) ({right.Text})";
+                if (op is "<=" or ">=" or "!=") test = $".not ({test})";
+                return new(test, [.. left.Events, .. right.Events]);
+            }
+        }
+        if (Marked(node, scope))
+        {
+            var signedValue = Signed(node, scope);
+            return new($".not (.indexEq ({signedValue.Text}) (.const 0))", signedValue.Events);
+        }
+        var value = Word(node, scope);
+        return new($".nonzero ({value.Text})", value.Events);
+    }
+
+    private bool Marked(JsonObject node, Scope scope)
+    {
+        if (Kind(node) == "ArraySubscriptExpr")
+            return false;
+        var id = Kind(node) == "DeclRefExpr" ? Reference(node) : "";
+        return id == sizeId || scope.Binders.Contains(id) || indexSlots.ContainsKey(id) ||
+            Kind(node) == "CStyleCastExpr" && node["type"]?["isIndexTypedef"]?.GetValue<bool>() == true ||
+            Kids(node).Any(child => Marked(child, scope));
+    }
+
+    private Value Signed(JsonObject node, Scope scope)
+    {
+        var children = Kids(node);
+        switch (Kind(node))
+        {
+            case "ParenExpr":
+                return Signed(children.Single(), scope);
+            case "ImplicitCastExpr":
+                var implicitValue = Signed(children.Single(), scope);
+                return Text(node, "castKind") is "LValueToRValue" or "NoOp" ? implicitValue
+                    : implicitValue with { Events = [.. implicitValue.Events, "conversion"] };
+            case "CStyleCastExpr":
+                if (node["type"]?["isIndexTypedef"]?.GetValue<bool>() != true)
+                    Fail(node, "explicit conversion of a marked expression to an ordinary type is not yet supported");
+                var converted = Signed(children.Single(), scope);
+                return converted with { Events = [.. converted.Events, "conversion"] };
+            case "IntegerLiteral":
+                return new($".const {Integer(node)}", []);
+            case "DeclRefExpr":
+                var id = Reference(node);
+                if (id == sizeId) return new(".size", []);
+                var bound = scope.Binders.IndexOf(id);
+                if (bound >= 0) return new($".bound {bound}", []);
+                if (indexSlots.TryGetValue(id, out var slot)) return new($".local {slot}", []);
+                break;
+            case "UnaryOperator" when Text(node, "opcode") == "-" &&
+                (Marked(node, scope) || Canonical(node) == "int" && Kind(children.Single()) == "IntegerLiteral"):
+                var operand = Signed(children.Single(), scope);
+                return new($".neg ({operand.Text})", operand.Events);
+            case "BinaryOperator" when Marked(node, scope):
+                var operation = Text(node, "opcode") switch
+                {
+                    "+" => "add",
+                    "-" => "sub",
+                    "*" => "mul",
+                    "/" => "div",
+                    "%" => "rem",
+                    _ => "",
+                };
+                if (operation.Length == 0)
+                    Fail(node, "unsupported marked-integer operation");
+                var left = Signed(children[0], scope);
+                var right = Signed(children[1], scope);
+                return new($".{operation} ({left.Text}) ({right.Text})", [.. left.Events, .. right.Events]);
+        }
+        if (!Marked(node, scope) && Canonical(node) == "unsigned int")
+        {
+            var word = Word(node, scope);
+            return new($".word ({word.Text})", word.Events);
+        }
+        Fail(node, "unsupported marked-integer expression or mixed conversion");
+        return new("", []);
     }
 
     private Value Address(JsonObject node, Scope scope)
@@ -237,7 +410,10 @@ internal sealed class LeanEmitter(JsonObject report)
                 var converted = Index(children.Single(), scope);
                 return converted with { Events = [.. converted.Events, "conversion"] };
             case "IntegerLiteral":
+            case "CharacterLiteral":
                 var literal = Integer(node);
+                if (Kind(node) == "CharacterLiteral" && literal > int.MaxValue)
+                    literal -= BigInteger.One << 32;
                 if (literal < 0 || literal > long.MaxValue)
                     Fail(node, "index literal must fit nonnegative signed long long");
                 return new(Affine.Literal(literal), ["indexConst"]);
@@ -262,8 +438,12 @@ internal sealed class LeanEmitter(JsonObject report)
         }
     }
 
-    private static BigInteger Integer(JsonObject node) =>
-        BigInteger.Parse(Text(node, "value"), CultureInfo.InvariantCulture);
+    private static BigInteger Integer(JsonObject node)
+    {
+        if (node["value"] is JsonValue value && value.TryGetValue<long>(out var number))
+            return number;
+        return BigInteger.Parse(Text(node, "value"), CultureInfo.InvariantCulture);
+    }
     private static string Account(IEnumerable<string> events, string body)
     {
         var list = events.ToArray();

@@ -9,8 +9,9 @@ internal sealed class SourceTree
     [
         "TranslationUnitDecl", "TypedefDecl", "FunctionDecl", "ParmVarDecl", "VarDecl",
         "CompoundStmt", "DeclStmt", "ForStmt", "IfStmt", "NullStmt", "BinaryOperator",
-        "CompoundAssignOperator", "UnaryOperator", "IntegerLiteral", "DeclRefExpr",
+        "CompoundAssignOperator", "UnaryOperator", "IntegerLiteral", "CharacterLiteral", "DeclRefExpr",
         "ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ArraySubscriptExpr",
+        "ConditionalOperator",
     ];
     private static readonly HashSet<string> IdProperties =
         ["id", "previousDecl", "typeAliasDeclId", "referencedMemberDecl"];

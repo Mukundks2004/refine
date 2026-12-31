@@ -86,14 +86,18 @@ reports success only for a completed current theorem. Generated files use
 atomic replacement, with the snapshot committed last.
 
 Gate A passes for bubble sort, prefix sum, and increment-all through this
-actual command workflow, preserving the small reference proofs. The
-user's `Refine\Workspace\BubbleSort\Proof.lean` is intentionally unfinished,
-with no reference solution imported. `docs\GETTING-STARTED.md` explains
-inspection, proving, checking, and safe regeneration.
+actual command workflow, preserving the small reference proofs. The user's
+`Refine\Workspace\BubbleSort\Proof.lean` is now completed and checked,
+without importing the reference solution. New proof files start unfinished.
+`docs\GETTING-STARTED.md` explains inspection, proving, checking, and safe
+regeneration.
 
-**Next is Step 6: typed expressions and unbounded indices.** The current
-usable workflow is still the bounded canonical-loop/u32 specialization,
-not the full marked-Int/general-loop C semantics.
+**Step 6 is complete for scalar expressions and marked locals.** Marked
+indices in arrays/fields and across function parameters/returns are
+explicitly assigned to Steps 8 and 9, respectively; moving those
+requirements does not remove them.
+The current usable workflow remains a bounded-loop specialization, not the
+full marked-Int/general-loop C semantics.
 
 ### Decision: clean rewrite, not a salvage project
 
@@ -213,12 +217,12 @@ fixed-price promise.
 | 1 | Retire legacy code; freeze conventions and executable fixtures (complete) | Easy-medium | Small | 0-150 | Existing spec and experiment |
 | 2 | Source-aware C frontend adapter and diagnostic handling (complete) | Medium-hard | Small-medium | 400-900 | 1 |
 | 3 | Extract the experiment into reusable DSL/proof modules (complete) | Medium | Small-medium | 350-750 | 1 |
-| 4 | Translate the bounded-loop C examples automatically | Hard | Medium | 600-1,400 | 2, 3 |
-| 5 | One-command output, input descriptions, and safe proof-file generation | Medium | Small-medium | 250-600 | 4 |
-| 6 | Typed scalar expressions and complete marked-index propagation | Hard | Medium-large | 900-2,000 | Gate A |
+| 4 | Translate the bounded-loop C examples automatically (complete) | Hard | Medium | 600-1,400 | 2, 3 |
+| 5 | One-command output, input descriptions, and safe proof-file generation (complete) | Medium | Small-medium | 250-600 | 4 |
+| 6 | Typed scalar expressions, marked locals and the existing size parameter (complete) | Hard | Medium-large | 900-2,000 | Gate A |
 | 7 | Mutable control flow: general loops, switch, break/continue, return | Very hard | Medium-large | 1,100-2,500 | 6 |
-| 8 | Arrays, structs, pointer representation, layout, and memory rules | Very hard | Medium-large | 1,400-3,200 | 6 |
-| 9 | Functions, call frames, return values, and function pointers | Hard | Medium-large | 800-1,800 | 7, 8 |
+| 8 | Arrays, structs, pointers, typed memory, and marked array elements/fields | Very hard | Medium-large | 1,400-3,200 | 6 |
+| 9 | Functions, call frames, function pointers, and marked parameters/returns | Hard | Medium-large | 800-1,800 | 7, 8 |
 | 10 | Recursion semantics and compositional cost-proof support | Very hard | Medium-large | 900-2,400 | 9 |
 | 11 | `double` execution semantics and conversions | Hard-very hard | Medium-large | 600-2,000 | 6, 8 |
 | 12 | Project-provided `malloc` and allocation rules | Hard | Small-medium | 450-1,100 | 8, 9 |
@@ -233,11 +237,34 @@ fixed-price promise.
 | B: general control and memory | 6-8 | 3,400-7,700 | Broader expressions, mutable loops, arrays, structs, and pointer model |
 | C: calls, recursion, floating point, allocation | 9-12 | 2,750-7,300 | Remaining major requested language/runtime constructs |
 | D: usability and integration | 13-14 | 1,400-3,400 | Broader proof support and practical acceptance evaluation |
-| Total remaining | 1-14 | **9,150-22,200** | Full proposed scope, subject to the gates below |
+| Original total estimate | 1-14 | **9,150-22,200** | Full proposed scope, subject to the gates below |
 
-The first useful implementation is Milestone A, not completion of all
-9,000-22,000 estimated lines. The higher-risk rows may need architectural
-rework and exceed these estimates; their upper estimates are not guarantees.
+The LOC ranges are the original pre-implementation estimates, not measured
+remaining work. Moving marked array/field and function-boundary obligations
+from Step 6 into Steps 8-9 has not been separately re-estimated; row totals
+are therefore not a new allocation of effort. The higher-risk rows may need
+architectural rework and exceed these estimates; upper estimates are not
+guarantees.
+
+### Marked-index sequencing
+
+The original Step 6 mixed scalar semantics with constructs introduced later.
+The revised order retains all requirements:
+
+1. Step 6 finishes scalar fixed-width and marked-expression semantics,
+   including the already-supported marked size parameter and marked locals.
+2. Step 7 adds general control flow and mutable loop bounds/counters,
+   including marked counters where relevant.
+3. Step 8 carries marked values through typed array elements and struct
+   fields and allows supported marked expressions as array indices.
+4. Step 9 carries marked values and their mathematical interpretation
+   across function parameters and returns.
+
+Step 6 may be marked complete once its own checks pass, without pretending
+Steps 7-9 are complete. Full marked-index propagation is complete only after
+the Step 8 and Step 9 checks also pass. Effects involving dereferences,
+fields or calls are integrated and tested when those constructs exist, not
+silently treated as covered by scalar-only Step 6 tests.
 
 ## 5. Detailed work and acceptance checks
 
@@ -280,8 +307,8 @@ version-1 metadata validation, pinned compiler selection (`--zig`,
 `REFINE_ZIG`, or PATH), and a typed-source-only JSON report. It preserves
 Clang source structure and normalizes declaration/reference IDs, records
 lexical scopes, and adds UTF-8 byte spans. Actual typedef chains identify
-marked declarations and casts; general marked-expression propagation
-remains Step 6.
+marked declarations and casts; full marked-expression propagation is
+scheduled across Steps 6-9.
 
 **Verified:** all three fixtures, aliased marked types, shadowed locals,
 casts, compound assignments, prefix/postfix increments, macro expansion
@@ -306,9 +333,10 @@ algorithm in the proof. Defer extra cost-model instances until the single
 initial model works end to end.
 
 The experiment uses `Nat` indices; the specification uses marked `Int`.
-Keep the initial recognized examples explicitly nonnegative, and resolve
-the general signed-index semantics in Step 6. Do not silently interpret
-negative C arithmetic as truncated natural-number subtraction.
+Keep the initial recognized examples explicitly nonnegative. Scalar signed
+marked semantics begins in Step 6 and integrates with control flow, memory,
+and functions in Steps 7-9. Do not silently interpret negative C arithmetic
+as truncated natural-number subtraction.
 
 **Check:** the same two complexity proofs still kernel-check, including
 their transitive axiom dependencies. No existing admitted loop lemma may
@@ -410,26 +438,56 @@ Launcher stdout remains machine-readable. Existing frontend/translation
 regressions, formatting, and whitespace checks pass. This satisfies Gate A,
 not the later language-feature acceptance requirements.
 
-### Step 6: typed expressions and unbounded indices
+### Step 6: typed scalar expressions and marked locals (complete)
 
-Cover the selected integer widths, literals, arithmetic, comparisons,
+Cover selected fixed-width integer types, literals, arithmetic, comparisons,
 bit operations, casts, boolean tests, short-circuiting, and side-effecting
-expressions needed by the supported C dialect. Preserve C's evaluation
-requirements; document a valid choice where C leaves evaluation order open.
+expressions over supported scalar locals and the existing input interface.
+Preserve C's evaluation and sequencing requirements; document a valid
+choice where C leaves evaluation order open. Unsupported constructs must
+still be rejected, not silently approximated.
 
-Implement `refine_index` propagation through expressions, parameters,
-returns, arrays, and fields. Specify mixed marked/fixed-width conversions.
-Cases where C conversions make branch behavior differ must be explicit.
+Complete `refine_index` propagation through scalar expressions and marked
+locals, including the existing marked size parameter. Specify and implement
+mixed marked/fixed-width conversions, including conversion back to ordinary
+integers. Cases where C conversions make branch behavior differ must be
+explicit. The broader propagation requirements remain in Steps 8-9 below.
 
-**Check:** boundary-value and conversion tests, plus unchanged elementary
-complexity proofs. Operation support must have execution semantics, not
-only parse successfully.
+**Completion check:** exercise each supported scalar width, signedness,
+operation and conversion at boundaries; test defined scalar side effects
+and short-circuiting, including that skipped effects do not occur. Compare
+C and DSL where the marked and concrete interpretations agree; separately
+test intentionally different marked behavior. Preserve the existing
+completed elementary complexity proofs and demonstrate a small proof for
+a generated program using the new scalar semantics. Operation support must
+have execution semantics and cost accounting, not only parse successfully.
+
+The scalar path implements the target's `_Bool` and 8-, 16-, 32-, and
+64-bit signed and unsigned local types, integer conversions, scalar
+operators, and local assignment/increment/decrement expressions. It
+preserves short-circuit and conditional evaluation, sequences comma
+expressions, and chooses left-to-right evaluation where C leaves operand
+order unspecified. Marked locals use mathematical integers; conversions
+to ordinary types use the target's fixed-width rules. Scalar execution
+has a conservative cost budget and participates in the generic soundness
+theorem. `docs\CONVENTIONS.md` lists current boundaries.
+
+**Verified:** boundary, conversion, sequencing, and short-circuit tests
+compare generated execution with C where the interpretations agree.
+Separate abstract tests cover negative and beyond-64-bit marked values and
+intentional differences from C unsigned promotion. A generated scalar
+program has a completed, admission-free complexity proof through the
+`generate`/`check` workflow. The original generated programs are unchanged,
+and the user's BubbleSort proof still passes `check`. Marked arrays/fields
+and marked parameters/returns remain required in Steps 8 and 9.
 
 ### Step 7: general control flow
 
 Add ordinary mutable `while`, `for`, and `do while`, `switch` fall-through,
 `break`, `continue`, and `return`. Model the associated control outcomes
-explicitly.
+explicitly. Support mutable marked counters and bounds under the marked
+integer rules; their values and effects must not be collapsed to immutable
+natural ranges. Step 9 supplies function frames and value-carrying returns.
 
 General loops cannot all use the experiment's structurally recursive range
 interpreter. Use an inductive execution semantics and/or a fuelled runner,
@@ -441,9 +499,10 @@ assuming the desired cost bound. Keep the simple range-proof interface as
 a proved specialization rather than forcing every proof through low-level
 interpreter steps.
 
-**Gate B1:** translating a loop with a mutable bound must preserve its
-behavior, while ordinary bounded examples retain short proofs. If the
-general semantics destroys elementary proof usability, stop and repair it.
+**Gate B1:** translating a loop with a mutable bound, including a marked
+bound or counter, must preserve its behavior, while ordinary bounded
+examples retain short proofs. If the general semantics destroys elementary
+proof usability, stop and repair it.
 
 ### Step 8: memory, arrays, structs, and pointers
 
@@ -463,8 +522,20 @@ of marked values is a separate unresolved boundary; do not silently claim
 all pointer casts work. If satisfying an expected basic use requires a
 restriction, identify it before expanding the implementation further.
 
-**Gate B2:** C/DSL memory effects agree for the accepted cases, and the
-typed heap does not make the bubble-sort proof impractical.
+Implement and test `refine_index` array elements and struct fields,
+including propagation through reads, writes, assignments, and supported
+array indices, including mutable marked locals. Preserve mathematical
+integer values rather than encoding them as fixed-width C bytes in the
+abstract model. Test negative and beyond-64-bit marked values abstractly,
+and compare concrete C where the interpretations agree. Cover expression
+side effects involving supported memory operations, with C sequencing
+preserved. Coordinate marked mutable-loop tests with Step 7.
+
+**Gate B2:** C/DSL memory effects agree for the accepted cases, including
+marked-value aliases where the concrete interpretation agrees; abstract
+negative and large values survive memory operations. A completed generated
+complexity proof exercises marked memory, and the typed heap does not
+make the bubble-sort proof impractical.
 
 ### Step 9: functions and function pointers
 
@@ -473,12 +544,20 @@ arguments as supported by the dialect, returns, and indirect calls through
 valid internal function references. Preserve effects and charge the body,
 not just a unit call instruction.
 
+Preserve `refine_index` marking and mathematical values through function
+parameters, arguments, and returns, including explicit mixed-type
+conversions and aliases. Test negative and beyond-64-bit abstract values,
+and concrete C where interpretations agree. Cover sequencing and side
+effects involving calls. Recursive propagation remains part of Step 10.
+
 Provide a reusable interface for a proved callee bound. Callers should not
 unfold every callee's interpreter definition.
 
-**Check:** callbacks, calls mutating an array, nested calls, and passing
+**Check:** direct and indirect calls propagate marked parameters and
+returns; cover callbacks, calls mutating an array, nested calls, and passing
 function pointers through structs. Compare results and memory effects with
-C and preserve declaration identity across scopes.
+C where the interpretations agree, preserve declaration identity across
+scopes, and complete a generated complexity proof involving a marked call.
 
 ### Step 10: recursion
 
@@ -559,6 +638,13 @@ accounting, generated Lean checks, and completed complexity proofs.
 Differential tests compare C and DSL observable behavior on representative
 valid inputs. Tests for costs check the DSL's specified primitive charges;
 they do not compare modeled work to wall-clock time.
+
+Verify the complete marked-index requirement across scalar expressions,
+mutable control flow, array elements and indices, struct fields, and
+function arguments and returns. Include a cross-stage generated-program
+execution and completed complexity proof, plus concrete C/DSL comparisons
+where the interpretations agree and abstract negative/large-value cases
+where concrete C cannot represent the values.
 
 Ask for fresh basic C examples or use previously unshipped ones to check
 that the frontend is general rather than tailored to the demonstrations.

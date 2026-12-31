@@ -8,13 +8,13 @@ the main README.
 ## Generate bubble sort
 
 ```powershell
-.\refine.ps1 generate examples\c\bubble_sort.refine.json --name BubbleSort
+.\refine.ps1 generate examples\c\bubble_sort.refine.json --name BubbleSortExercise
 ```
 
 This reads the actual C implementation in `examples\c\feasibility.c` and
 its input-size/model/complexity metadata. It creates:
 
-| File under `Refine\Workspace\BubbleSort` | Ownership |
+| File under `Refine\Workspace\BubbleSortExercise` | Ownership |
 | --- | --- |
 | `Generated.lean` | Tool-owned, readable translation and input helpers. |
 | `Proof.lean` | Yours. Generated only if missing; never overwritten. |
@@ -37,9 +37,12 @@ metadata, not a premise that the program is already quadratic.
 
 ## Try your proof
 
-Open `Refine\Workspace\BubbleSort\Proof.lean` and replace `sorry` with your
+Open `Refine\Workspace\BubbleSortExercise\Proof.lean` and replace `sorry` with your
 proof. That is the only file you need to edit. It imports the generated
 program and the shared proof library, not the completed reference proof.
+Choose a name not already in use: regeneration preserves an existing proof
+instead of replacing it with a new template. The existing `BubbleSort`
+workspace already contains a completed proof.
 
 The theorem states `HasComplexity unitCost program growth`: some fixed
 coefficient and threshold bound the actual modeled execution cost by
@@ -48,7 +51,7 @@ state. It is not limited to the concrete regression inputs. The reusable
 budget and execution-cost rules are in `Refine\HighLevel\Bounds.lean`.
 
 ```powershell
-.\refine.ps1 check BubbleSort
+.\refine.ps1 check BubbleSortExercise
 ```
 
 The check builds your actual proof, verifies its statement against the
@@ -95,8 +98,9 @@ frontend without restore or dependency rebuilds. `--zig PATH` overrides
 `--emit-lean` stdout interfaces remain available through the same launcher.
 
 This is the checked canonical-loop/u32 subset, not the full planned C
-dialect. General mutable loops, signed marked expressions, calls, structs,
-recursion, floating point, and allocation remain later steps. See
+dialect. Fixed-width scalar expressions and marked locals are supported;
+general mutable loops, calls, structs, recursion, floating point, and
+allocation remain incomplete. See
 `CONVENTIONS.md` for precise current boundaries and the well-behaved-C
 assumption; the workflow does not prove memory safety or functional
 correctness.

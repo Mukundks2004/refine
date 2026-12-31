@@ -4,6 +4,9 @@ This freezes the implementation defaults from Step 1 and documents the
 Step 2 typed-source frontend, Step 3 reusable bounded DSL, Step 4 automatic
 bounded-loop lowering, and Step 5's usable file/proof workflow. The full
 requested C semantics are not implemented.
+
+Stage 6 is complete for its revised scalar scope. The additional expression
+support and its remaining boundaries are described below.
 `SPEC-COMPLEXITY.md` remains authoritative for the intended scope.
 
 ## Concrete C target
@@ -98,7 +101,9 @@ only when its executed bounds, indices, and arithmetic agree with the
 documented `Int` interpretation. For example, bubble sort's outer test is
 false for n = 0 in C; a normalized empty range must remain empty. A negative
 intermediate or mutable bound must not silently acquire a different meaning.
-General signed marked expressions are implemented in Step 6.
+Signed marked scalar expressions are supported in the Step 6 scalar path;
+marked array elements/fields and marked function boundaries are assigned
+to Steps 8 and 9, respectively.
 
 ## Initial input metadata
 
@@ -183,7 +188,8 @@ Clang's `qualType`, available `desugaredQualType`, casts, operator opcodes,
 postfix/prefix flags, and empty `for` child slots are retained. The added
 `type.isIndexTypedef` flag identifies an actual source typedef chain
 ending in `refine_index`; it is **not** complete marked-expression domain
-propagation or execution semantics. Those remain Step 6 work.
+propagation or execution semantics by itself. Step 6 supplies scalar propagation;
+array/field and function-boundary propagation belong to Steps 8 and 9.
 
 Each source-bearing node has an absolute-file `span`: UTF-8 byte offsets
 (end exclusive), 1-based lines, and byte columns. Macro nodes use expansion
@@ -214,12 +220,46 @@ is `Refine.Generated.F_<entry>` with `program : Cmd` and
 changing it does not change `program`. The source identity hashes UTF-8
 text with CRLF normalized to LF, making artifacts checkout-independent.
 
-Current statements are compound/null statements, u32 local declarations,
-assignments, `+=`, statement `++`, pure u32 `<`, `>`, `<=`, `>=` branches,
-and canonical `for` loops. Word expressions support constants, locals,
-direct accesses to the configured array, unsigned addition, and the
-implemented value-preserving u32 conversions. Declaration IDs distinguish
+Current statements include compound/null statements, scalar local
+declarations and expressions, branches, direct writes to the configured
+u32 array, and canonical `for` loops. Declaration IDs distinguish
 shadowed locals and lexical counters.
+
+Stage 6 additionally supports pure u32 subtraction, multiplication,
+division/remainder, bitwise AND/OR/XOR/NOT, and shifts. Division by zero
+and out-of-range shift counts are outside the well-behaved-C input
+contract. Pure conditions support equality/inequality, nonzero tests,
+logical NOT, AND and OR. Evaluation short-circuits logical AND/OR;
+their static cost budget conservatively charges both operands, including
+source-index/conversion events, even when one is not evaluated.
+
+The scalar path covers `_Bool`, signed and unsigned 8-, 16-, 32-, and
+64-bit integer locals, integer and character literals, arithmetic, bitwise
+operations, comparisons, and target-width conversions. It supports local
+assignments, compound assignments, prefix/postfix increments/decrements,
+comma and conditional expressions, and scalar effects inside expressions.
+It preserves C sequencing and evaluates operands left-to-right where C
+leaves their order unspecified. Conditional and logical expressions
+evaluate only the selected operands; their static cost is conservative.
+
+Marked locals use a separate Lean `Int` store. Their arithmetic and
+comparisons remain mathematical, including mixed integral operands;
+conversions back to ordinary types use the target's fixed-width rules.
+Division and remainder round toward zero. The normal well-behaved-C
+contract excludes division by zero and undefined signed arithmetic.
+Bitwise operations on marked integers remain unspecified and are rejected.
+
+Marked arrays/fields, marked function arguments/returns, and mutable
+marked locals as range bounds or array indices are not yet supported.
+Scalar effects that write array elements as subexpressions, dereferences,
+and calls await the later memory and function stages. Unsupported cases
+are rejected, not modeled as naturals or silently converted. Step 7 owns
+mutable marked loop bounds/counters, Step 8 marked array elements/fields
+and indices, and Step 9 marked function arguments/returns.
+
+The compiler JSON parser accepts AST nesting up to 512 levels; deeper input
+is rejected. The original compact u32/range path is retained for previously
+supported examples, while broader scalar expressions use the scalar path.
 
 A range must declare one initialized marked counter, have a nonnegative
 constant lower bound, test `counter < bound`, and increment by `++`.
@@ -364,5 +404,6 @@ terminates. General signed/mutable C semantics remain later steps.
 Gate A is exercised by generating all three acceptance programs, importing
 them into separate completed 7/4/4-line proof clients, and passing `check`.
 The original C/generated-DSL comparisons remain regression tests. The
-user's bubble-sort exercise is deliberately unfinished and separate from
-these reference solutions. See `GETTING-STARTED.md` for the hands-on guide.
+user's bubble-sort proof is now completed separately from these reference
+solutions. New proof templates are deliberately unfinished. See
+`GETTING-STARTED.md` for the hands-on guide.

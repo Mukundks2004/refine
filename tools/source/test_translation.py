@@ -145,6 +145,303 @@ def freshCases : IO Unit := do
                     self.assertTrue(all(case["cost"] > 0 for case in cases))
                     self.compare_c(cases, [source], directory)
 
+    def test_pure_unsigned_operators_and_short_circuit(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+void sample(unsigned *values, refine_index n) {
+  for (refine_index i=0; i<n; ++i) {
+    unsigned x = values[i];
+    if (x != 0u && ((100u / x) > 0u || x == 4294967295u)) {
+      values[i] = (~x ^ ((x * 3u - 5u) | (x & 7u))) +
+          ((x / 3u) % 7u) + ((x << 1u) >> 2u);
+    } else if (!x || x == 1000u) {
+      values[i] = 17u;
+    }
+  }
+}
+"""
+        inputs = [[], [0], [1, 2, 3], [0, 100, 101, 1000],
+                  [4294967295, 2147483648, 31, 32, 99]]
+        with tempfile.TemporaryDirectory(prefix="refine-word-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            generated = self.emit(metadata)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def wordInputs : List (List (BitVec 32)) := """ + json.dumps(inputs) + """
+def wordCases : IO Unit := do
+  for values in wordInputs do
+    let initial : State :=
+      { mem := fun i => values[i]?.getD 0, locals := fun _ => 0 }
+    let result := run unitCost values.length [] program initial
+    let output := (List.range values.length).map (fun i => (result.1.mem i).toNat)
+    IO.println s!"WORD|{values.map BitVec.toNat}|{output}|{result.2}"
+#eval wordCases
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            cases = []
+            for line in checked.stdout.splitlines():
+                if line.startswith("WORD|"):
+                    _, values, result, cost = line.split("|")
+                    cases.append({"entry": "sample", "input": json.loads(values),
+                                  "output": json.loads(result), "cost": int(cost)})
+            self.assertEqual([case["input"] for case in cases], inputs)
+            self.compare_c(cases, [source], directory)
+
+    def test_signed_marked_locals_and_mixed_arithmetic(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+void sample(unsigned *values, refine_index n) {
+  for (refine_index i=0; i<n; ++i) {
+    refine_index k = n - 5;
+    k += (refine_index)(values[i] + 1u);
+    k++;
+    if (((i - 3) < 0 && (k / 2) < 0) || (k % 3) == -1)
+      values[i] = 100u;
+    else if (k >= n * 2)
+      values[i] = 200u;
+    else
+      values[i] = 300u;
+  }
+}
+"""
+        inputs = [[], [0], [1], [1, 0], [0, 1, 2, 9],
+                  [4294967295, 0, 4, 1, 7, 8]]
+        with tempfile.TemporaryDirectory(prefix="refine-signed-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            generated = self.emit(metadata)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+theorem signedComplexity : HasComplexity unitCost program growth := by
+  apply complexity_of_budget unitCost program growth 1000 1
+  intro n hn
+  simp [program, growth, budget, Index.upper, Index.work, Word.work,
+    SignedIndex.work, Test.work, eventWork, unitCost]
+  omega
+#print axioms signedComplexity
+def signedInputs : List (List (BitVec 32)) := """ + json.dumps(inputs) + """
+def signedCases : IO Unit := do
+  for values in signedInputs do
+    let initial : State :=
+      { mem := fun i => values[i]?.getD 0, locals := fun _ => 0 }
+    let result := run unitCost values.length [] program initial
+    let output := (List.range values.length).map (fun i => (result.1.mem i).toNat)
+    IO.println s!"SIGNED|{values.map BitVec.toNat}|{output}|{result.2}"
+#eval signedCases
+def emptyState : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#guard SignedIndex.eval 18446744073709551616 [] emptyState (.add .size (.const 1)) ==
+  18446744073709551617
+#guard SignedIndex.eval 0 [] emptyState (.div (.const (-5)) (.const 2)) == -2
+#guard SignedIndex.eval 0 [] emptyState (.rem (.const (-5)) (.const 2)) == -1
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertNotIn("sorryAx", checked.stdout + checked.stderr)
+            audit = re.search(r"depends on axioms: \[([^\]]*)\]", checked.stdout)
+            self.assertIsNotNone(audit, checked.stdout)
+            self.assertLessEqual(set(audit.group(1).split(", ")), {"propext", "Quot.sound"})
+            cases = []
+            for line in checked.stdout.splitlines():
+                if line.startswith("SIGNED|"):
+                    _, values, result, cost = line.split("|")
+                    cases.append({"entry": "sample", "input": json.loads(values),
+                                  "output": json.loads(result), "cost": int(cost)})
+            self.assertEqual([case["input"] for case in cases], inputs)
+            self.compare_c(cases, [source], directory)
+
+    def test_marked_comparison_overrides_c_unsigned_promotion(self):
+        lake = shutil.which("lake")
+        if not lake:
+            self.skipTest("Abstract execution integration requires Lake")
+        source_text = """typedef long long refine_index;
+void sample(unsigned *values, refine_index n) {
+  for (refine_index i=0; i<n; ++i) {
+    if (n - 5 < 0ULL) values[i] = 123u;
+    else values[i] = 234u;
+  }
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-marked-promotion-") as directory:
+            metadata, _ = self.make_input(directory, source_text)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#guard ((run unitCost 1 [] program zeroState).1.mem 0).toNat == 123
+#guard ((run unitCost 6 [] program zeroState).1.mem 0).toNat == 234
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_fixed_width_scalars_conversions_and_local_effects(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+void sample(unsigned *values, refine_index n) {
+  for (refine_index i=0; i<n; ++i) {
+    signed char a = (signed char)values[i];
+    unsigned char byte = (unsigned char)(values[i] + 1u);
+    const unsigned short mask = 255u;
+    unsigned short b = (unsigned short)values[i];
+    short s = (short)(b + 3u);
+    _Bool flag = (_Bool)values[i];
+    int signedInt = (int)values[i];
+    int negative = -1;
+    unsigned mixed = negative < 1u;
+    unsigned signedComparison = negative < 1;
+    long word = (long)values[i];
+    unsigned long uword = (unsigned long)values[i];
+    uword <<= 1u;
+    uword >>= 1u;
+    long long q = (long long)values[i] - 8LL;
+    long long lowest = -9223372036854775807LL - 1LL;
+    long long highest = 9223372036854775807LL;
+    unsigned long long z = (unsigned long long)values[i] * 4294967297ULL;
+    z ^= 9223372036854775808ULL;
+    refine_index k = (refine_index)a - 5;
+    refine_index previous = k++;
+    k--;
+    unsigned bits = (unsigned)k;
+    unsigned t = 0u;
+    unsigned before = t++;
+    unsigned middle = ++t;
+    unsigned guarded = 0u && t++;
+    unsigned chosen = 1u ? t++ : ++t;
+    (void)t++;
+    unsigned down = t--;
+    --t;
+    unsigned divisor = 100u;
+    divisor /= -1;
+    unsigned effects = 0u;
+    unsigned letter = +'A' + '\\n';
+    unsigned sequence = (effects = 3u, effects++);
+    unsigned both = (effects = 5u) && (effects += 2u);
+    unsigned math = values[i];
+    math -= 3u;
+    math *= 7u;
+    math %= 13u;
+    math |= 9u;
+    math &= 15u;
+    math ^= 3u;
+    b += 65535u;
+    if ((k < 0 && (t++ > 0u)) || (a > 100 && ++t))
+      t += 3u;
+    values[i] /= -1;
+    values[i] += bits ^ (unsigned)(q / 3LL) ^ (unsigned)(q % 3LL) ^
+      (unsigned)(z >> 33u) ^ (unsigned)(q >> 2) ^ (unsigned)(~a) ^
+      (unsigned)b ^ (unsigned)s ^ byte ^ flag ^ (unsigned)word ^ t ^
+      before ^ middle ^ guarded ^ chosen ^ down ^ divisor ^ effects ^ sequence ^ both ^
+      (unsigned)previous ^ (unsigned)(lowest >> 32) ^ (unsigned)(highest / 3LL) ^
+      (unsigned)(signedInt >> 31) ^ (unsigned)(s >> 15) ^ (unsigned)uword ^ math ^ letter ^ mask ^
+      mixed ^ signedComparison;
+  }
+}
+"""
+        inputs = [[], [0], [1, 127, 128, 255], [32767, 32768, 65535, 65536],
+                  [2147483647, 2147483648, 4294967295]]
+        with tempfile.TemporaryDirectory(prefix="refine-scalars-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            inspected = subprocess.run(
+                [self.dotnet, str(frontend.DLL), "--zig", self.zig, str(metadata)],
+                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=90,
+            )
+            self.assertEqual(inspected.returncode, 0, inspected.stdout + inspected.stderr)
+            self.assertIn("entryId", json.loads(inspected.stdout))
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+theorem scalarComplexity : HasComplexity unitCost program growth := by
+  apply complexity_of_budget unitCost program growth 10000 1
+  intro n hn
+  simp [program, growth, budget, Index.upper, Index.work, Word.work,
+    SignedIndex.work, Scalar.work, ScalarOp.primitive, ScalarOp.indexPrimitive,
+    eventWork, unitCost]
+  omega
+#print axioms scalarComplexity
+def scalarInputs : List (List (BitVec 32)) := """ + json.dumps(inputs) + """
+def scalarCases : IO Unit := do
+  for values in scalarInputs do
+    let initial : State :=
+      { mem := fun i => values[i]?.getD 0, locals := fun _ => 0 }
+    let result := run unitCost values.length [] program initial
+    let output := (List.range values.length).map (fun i => (result.1.mem i).toNat)
+    IO.println s!"SCALAR|{values.map BitVec.toNat}|{output}|{result.2}"
+#eval scalarCases
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=240,
+            )
+            output = checked.stdout + checked.stderr
+            self.assertEqual(checked.returncode, 0, output)
+            self.assertNotIn("sorryAx", output)
+            audit = re.search(r"depends on axioms: \[([^\]]*)\]", output)
+            self.assertIsNotNone(audit, output)
+            self.assertLessEqual(set(audit.group(1).split(", ")), {"propext", "Quot.sound"})
+            cases = []
+            for line in checked.stdout.splitlines():
+                if line.startswith("SCALAR|"):
+                    _, values, result, cost = line.split("|")
+                    cases.append({"entry": "sample", "input": json.loads(values),
+                                  "output": json.loads(result), "cost": int(cost)})
+            self.assertEqual([case["input"] for case in cases], inputs)
+            self.compare_c(cases, [source], directory)
+
+    def test_scalar_marked_arithmetic_ignores_unsigned_promotions(self):
+        lake = shutil.which("lake")
+        if not lake:
+            self.skipTest("Abstract execution integration requires Lake")
+        source_text = """typedef long long refine_index;
+void sample(unsigned *values, refine_index n) {
+  for (refine_index i=0; i<n; ++i) {
+    int negative = -1;
+    refine_index k = n - 5;
+    unsigned long long largest = 18446744073709551615ULL;
+    refine_index big = largest;
+    refine_index castBig = (refine_index)largest;
+    const refine_index constBig = (refine_index)largest;
+    refine_index assigned = 0;
+    assigned = largest;
+    assigned += 1ULL;
+    if (big > 0 && castBig > 0 && constBig > 0 && assigned > largest &&
+        (k + 0ULL) + negative < 0)
+      values[i] = (unsigned)k;
+    else
+      values[i] = 77u;
+  }
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-scalar-marked-") as directory:
+            metadata, _ = self.make_input(directory, source_text)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#guard ((run unitCost 1 [] program zeroState).1.mem 0).toNat == 4294967292
+#guard ((run unitCost 6 [] program zeroState).1.mem 0).toNat == 77
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
     def test_noncanonical_or_effectful_loops_are_rejected(self):
         bodies = [
             "for (refine_index i=0; i<n; ++i) { --n; }",

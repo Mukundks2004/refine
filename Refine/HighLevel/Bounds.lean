@@ -33,6 +33,7 @@ theorem Index.eval_le_upper (h : EnvBound env caps) (a : Index) :
 def budget (model : CostModel) (n : Nat) (caps : List Nat) : Cmd → Nat
   | .skip => 0
   | .set _ v => v.work model n + model.charge n .localWrite
+  | .setIndex _ v => v.work model n + model.charge n .localWrite
   | .store i v => i.work model n + v.work model n + model.charge n .store
   | .seq a b => budget model n caps a + budget model n caps b
   | .ite test yes no =>
@@ -44,6 +45,11 @@ def budget (model : CostModel) (n : Nat) (caps : List Nat) : Cmd → Nat
       cap * (budget model n (cap :: caps) body +
         model.charge n .rangeCheck + model.charge n .rangeStep)
   | .account events body => eventWork model n events + budget model n caps body
+  | .scalarEval e => e.work model n
+  | .scalarStore i e => i.work model n + e.work model n + model.charge n .store
+  | .scalarIf e yes no =>
+    e.work model n + model.charge n .branch +
+      max (budget model n caps yes) (budget model n caps no)
 
 theorem runRange_cost_le
     (checkCost stepCost : Nat) (step : Nat → State → State × Nat)
@@ -67,7 +73,15 @@ theorem run_cost_le_budget (model : CostModel) (c : Cmd)
   induction c generalizing env caps s with
   | skip => exact Nat.le_refl _
   | set k v => exact Nat.le_refl _
+  | setIndex k v => exact Nat.le_refl _
   | store i v => exact Nat.le_refl _
+  | scalarEval e => exact Nat.le_refl _
+  | scalarStore i e => exact Nat.le_refl _
+  | scalarIf e yes no hy hn =>
+    simp only [run, budget]
+    split
+    · exact Nat.add_le_add_left (Nat.le_trans (hy h _) (Nat.le_max_left _ _)) _
+    · exact Nat.add_le_add_left (Nat.le_trans (hn h _) (Nat.le_max_right _ _)) _
   | account events body ih => exact Nat.add_le_add_left (ih h s) _
   | seq a b ha hb =>
     exact Nat.add_le_add (ha h s) (hb h (run model n env a s).1)

@@ -428,8 +428,15 @@ not make a fixed-width C length unbounded.
   modules, never-overwritten user proofs, atomic generated-file replacement,
   versioned input snapshots, and checks for exact theorem type, transitive
   admissions/custom axioms, and stale inputs. All three acceptance proofs
-  pass this workflow. The separate user bubble-sort exercise is intentionally
-  unfinished, not represented as a completed proof.
+  pass this workflow. The user's separate bubble-sort proof is also
+  completed and checked; newly generated proof templates start unfinished.
+- Step 6 is complete for its revised scalar scope.
+  The scalar path covers the target's fixed-width local integer types,
+  conversions, local side effects, and mathematical marked locals.
+  Marked arrays/fields and marked parameters/returns are explicitly
+  scheduled in Steps 8 and 9, respectively. The marked-index rule above
+  remains a full requirement, not a feature-scope reduction.
+  See `docs\CONVENTIONS.md` for current boundaries.
 - General marked-`Int`, mutable loops, typed memory, and the broader C
   requirements remain later work. The bounded lowering is not evidence
   that the full proposed language already works.

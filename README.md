@@ -5,7 +5,7 @@ proof-friendly Lean DSL for running-time analysis under a RAM cost model.
 The user supplies a proposed complexity bound and completes one Lean
 complexity theorem.
 
-**Current status: Step 5, usable translation/proof workflow.** The typed C
+**Current status: Step 6 complete for scalar expressions; usable translation/proof workflow.** The typed C
 frontend generates Lean DSL programs for the three acceptance algorithms.
 Completed Lean proofs establish O(n^2) for the generated bubble sort and
 O(n) for generated prefix sum and increment-all, for arbitrary input sizes.
@@ -19,11 +19,12 @@ protected, user-owned proof. Broader C semantics remain later work.
 .\refine.ps1 check BubbleSort
 ```
 
-Inspect `Refine\Workspace\BubbleSort\Generated.lean` and replace `sorry` in
-`Refine\Workspace\BubbleSort\Proof.lean` with your proof. The initial check
-intentionally fails until the proof is complete. Regeneration never
-overwrites that proof, and `check` rejects admissions and stale inputs.
-The reference solution is separate, not imported into your exercise.
+Inspect `Refine\Workspace\BubbleSort\Generated.lean` and its completed
+`Proof.lean`. To try independently, generate a fresh workspace with a new
+name; its `Proof.lean` starts with `sorry` and its check fails until the
+proof is complete. Regeneration never overwrites a proof, and `check`
+rejects admissions and stale inputs. The separate reference solution is
+not imported into an exercise.
 See **[Your first complexity proof](docs/GETTING-STARTED.md)** for the
 generated DSL, exact workflow, and current language boundaries.
 
@@ -78,8 +79,9 @@ python -B tools\feasibility\test_feasibility.py FeasibilityTests.test_reusable_c
 ```
 
 The test checks proof axioms, primitive/branch/loop costs, and exact
-output/cost agreement with the preserved experiment. Initial indices remain
-nonnegative naturals; signed marked-`Int` support is still Step 6. See
+output/cost agreement with the preserved experiment. The initial range
+indices are nonnegative naturals; marked scalar locals use `Int`, while
+general control, memory, and function propagation remain in Steps 7-9. See
 `docs\CONVENTIONS.md` for the library and cost-policy boundaries.
 
 ## Inspect a C input
@@ -150,5 +152,7 @@ complexity theorems; they are not their input-size domain.
 | `Refine\Generated`, `Refine\Proofs` | Deterministic generated programs and separate completed complexity proofs. |
 
 Step 5 preserves the small-proof interface through the usable command
-workflow. Next is Step 6: typed expressions and general marked-index
-support. Legacy sources remain recoverable in Git history.
+workflow. Step 6 supports scalar expressions and marked locals;
+marked arrays/fields and function parameters/returns are planned for
+Steps 8 and 9. The supported slice and limits are in `docs\CONVENTIONS.md`. Legacy
+sources remain recoverable in Git history.

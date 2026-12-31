@@ -74,6 +74,33 @@ class WorkflowTests(unittest.TestCase):
                 self.proof.write_text(completed, encoding="utf-8")
                 self.assertIn("VERIFIED:", self.cli("check", self.name))
 
+    def test_scalar_expression_workflow(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, "typedef long long refine_index;\n"
+            "void sample(unsigned *values, refine_index n) {\n"
+            " for (refine_index i=0; i<n; ++i) {\n"
+            "  refine_index k = (refine_index)(int)values[i] - 3;\n"
+            "  unsigned counter = 0u;\n"
+            "  if (k < 0 && counter++ == 0u) values[i] = (unsigned)k;\n"
+            "  else values[i] = (unsigned)(k + 1);\n"
+            " }\n}",
+        )
+        self.generate(metadata)
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+theorem complexity : HasComplexity unitCost program growth := by
+  apply complexity_of_budget unitCost program growth 1000 1
+  intro n hn
+  simp [program, growth, budget, Index.upper, Index.work, Word.work,
+    SignedIndex.work, Scalar.work, ScalarOp.primitive, ScalarOp.indexPrimitive,
+    eventWork, unitCost]
+  omega
+end {self.module}
+""", encoding="utf-8")
+        self.assertIn("VERIFIED:", self.cli("check", self.name))
+
     def test_proof_preservation_and_failed_generation(self):
         metadata, source = self.sample()
         self.generate(metadata)
