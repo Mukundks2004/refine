@@ -11,7 +11,8 @@ internal static class LeanLayout
         var indent = 2;
         var column = indent;
         string[] constructors = [".account ", ".forRange ", ".seq ", ".ite ", ".set ", ".store ",
-            ".scalarIf ", ".scalarEval ", ".scalarStore ", ".skip"];
+            ".scalarIf ", ".scalarEval ", ".scalarStore ", ".skip", ".atom ", ".branch ",
+            ".loop ", ".switch ", ".breakFlow", ".continueFlow", ".returnFlow"];
         void NewLine()
         {
             result.Append('\n').Append(' ', indent);

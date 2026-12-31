@@ -90,7 +90,7 @@ internal sealed partial class LeanEmitter
     private ScalarVariable ScalarTarget(JsonObject node, Scope scope)
     {
         var id = Reference(node);
-        if (id == sizeId || scope.Binders.Contains(id))
+        if (id == sizeId && !flowMode || scope.Binders.Contains(id))
             Fail(node, "cannot modify the size parameter or an active range counter");
         if (!scalarVariables.TryGetValue(id, out var variable))
             Fail(node, "scalar expression requires a declared scalar local");
@@ -183,6 +183,7 @@ internal sealed partial class LeanEmitter
         switch (Kind(node))
         {
             case "ParenExpr":
+            case "ConstantExpr":
                 return ScalarExpression(children.Single(), scope);
             case "ImplicitCastExpr":
                 var implicitValue = ScalarExpression(children.Single(), scope);
@@ -206,7 +207,7 @@ internal sealed partial class LeanEmitter
                 return ScalarCast(ScalarTypeOf(node), new($".const {Integer(node)}", IntType));
             case "DeclRefExpr":
                 var id = Reference(node);
-                if (id == sizeId)
+                if (id == sizeId && !flowMode)
                     return new(".index .size", MarkedType);
                 var bound = scope.Binders.IndexOf(id);
                 if (bound >= 0)

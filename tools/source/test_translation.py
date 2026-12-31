@@ -444,9 +444,6 @@ def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
 
     def test_noncanonical_or_effectful_loops_are_rejected(self):
         bodies = [
-            "for (refine_index i=0; i<n; ++i) { --n; }",
-            "for (refine_index i=0; i<n; ++i) { ++i; }",
-            "for (refine_index i=0; i<n; ++i) { i = 0; }",
             "for (refine_index i=0; i<n; i+=2) { values[i] = 1; }",
             "for (refine_index i=0; i<n-i; ++i) { values[i] = 1; }",
             "for (refine_index i=0; i<n++; ++i) { values[i] = 1; }",
@@ -455,6 +452,7 @@ def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
             "for (refine_index i=0; i<n; ++i) { unsigned *p=values; p[i]=1; }",
             "for (refine_index i=0; i<(unsigned long long)n; ++i) { values[i]=1; }",
             "for (refine_index i=0; i<(long long)n; ++i) { values[i]=1; }",
+            "while (n > 0) { n--; } values[n] = 1;",
         ]
         with tempfile.TemporaryDirectory(prefix="refine-reject-") as directory:
             for body in bodies:
@@ -464,6 +462,179 @@ def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
                         "void sample(unsigned *values, refine_index n) {\n" + body + "\n}",
                     )
                     self.assertIn(str(source) + ":3:", self.emit(path, expected=1))
+
+    def test_general_control_flow_matches_c(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        bodies = [
+            """unsigned total = 0;
+  refine_index i = 0, limit = n + 2;
+  while (i < limit) {
+    i++;
+    if (i == 2) continue;
+    switch (i % 4) {
+      case 0: total += 1; break;
+      case 1: total += 2;
+      case 2: total += 4; break;
+      default: total += 8;
+    }
+    if (i == 6) break;
+  }
+  do { total++; n--; } while (n > 0 && n > 3);
+  values[0] = total + (unsigned)n;""",
+            """for (refine_index i = 0; i < n; i++) {
+    if (i == 1) continue;
+    if (i == 4) return;
+    values[0] += 1;
+  }
+  values[0] += 10;""",
+            """refine_index i = 0;
+  do {
+    i++;
+    switch (i) {
+      default: values[0] += 1; break;
+      case 2: continue;
+      case 3: values[0] += 3;
+      case 4: values[0] += 4; break;
+    }
+  } while (i < n && i < 5);""",
+            """for (refine_index i = 0, limit = n + 3; i < limit; i++) {
+    if (i == 1) limit -= 2;
+    if (i == 2) i++;
+    values[0] += 1;
+  }""",
+            """refine_index i = 0;
+  while (n-- > 0) {
+    if (i++ == 1) continue;
+    values[0] += 2;
+  }""",
+            """switch (values[0]) {
+    case -1: values[0] = 10; break;
+    case 3: values[0] = 8; break;
+    default: values[0] = 1;
+  }""",
+        ]
+        inputs = [[4294967295] if n == 1 else [3] * n for n in range(1, 9)]
+        with tempfile.TemporaryDirectory(prefix="refine-flow-") as directory:
+            for body in bodies:
+                with self.subTest(body=body):
+                    metadata, source = self.make_input(
+                        directory, "typedef long long refine_index;\n"
+                        "void sample(unsigned *values, refine_index n) {\n" + body + "\n}",
+                    )
+                    generated = self.emit(metadata)
+                    self.assertIn("def program : Flow", generated)
+                    script = Path(directory) / "Generated.lean"
+                    script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def inputs : List (List (BitVec 32)) := """ + json.dumps(inputs) + """
+def cases : IO Unit := do
+  for values in inputs do
+    let initial : State := { mem := fun i => values[i]?.getD 0, locals := fun _ => 0 }
+    match Flow.execute unitCost values.length [] 512 program initial with
+    | none => throw (IO.userError "insufficient test fuel")
+    | some result =>
+      let output := (List.range values.length).map (fun i => (result.state.mem i).toNat)
+      match Flow.execute unitCost values.length [] 256 program initial with
+      | none => throw (IO.userError "insufficient comparison fuel")
+      | some other =>
+        let otherOutput := (List.range values.length).map (fun i => (other.state.mem i).toNat)
+        if otherOutput != output || other.cost != result.cost || decide (other.control ≠ result.control) then
+          throw (IO.userError "fuel changed the execution result")
+      IO.println s!"FLOW|{values.map BitVec.toNat}|{output}|{result.cost}"
+#eval cases
+""", encoding="utf-8")
+                    checked = subprocess.run(
+                        [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                        text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                    cases = []
+                    for line in checked.stdout.splitlines():
+                        if line.startswith("FLOW|"):
+                            _, values, result, cost = line.split("|")
+                            cases.append({"entry": "sample", "input": json.loads(values),
+                                          "output": json.loads(result), "cost": int(cost)})
+                    self.assertEqual([case["input"] for case in cases], inputs)
+                    self.compare_c(cases, [source], directory)
+
+    def test_for_without_condition_exits_on_break(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        with tempfile.TemporaryDirectory(prefix="refine-for-break-") as directory:
+            metadata, source = self.make_input(
+                directory, """typedef long long refine_index;
+void sample(unsigned *values, refine_index n) {
+  refine_index i = 0;
+  for (;;) { values[0]++; if (++i >= n) break; }
+}
+""",
+            )
+            generated = self.emit(metadata)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 3, locals := fun _ => 0 }
+#guard ((Flow.execute unitCost 1 [] 100 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some 4
+#guard ((Flow.execute unitCost 2 [] 100 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some 5
+#guard ((Flow.execute unitCost 4 [] 100 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some 7
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            cases = [{"entry": "sample", "input": [3] * n,
+                      "output": [3 + n] + [3] * (n - 1), "cost": 0}
+                     for n in (1, 2, 4)]
+            self.compare_c(cases, [source], directory)
+
+    def test_switch_nested_block_and_unbraced_body(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        examples = [
+            ("switch (n) { { case 1: values[0] += 1; break; } "
+             "default: values[0] += 2; }", (4, 5)),
+            ("switch (n) case 1: values[0] += 4;", (7, 3)),
+        ]
+        with tempfile.TemporaryDirectory(prefix="refine-switch-") as directory:
+            for body, expected in examples:
+                with self.subTest(body=body):
+                    metadata, source = self.make_input(
+                        directory, "typedef long long refine_index;\n"
+                        "void sample(unsigned *values, refine_index n) {\n" + body + "\n}",
+                    )
+                    generated = self.emit(metadata)
+                    script = Path(directory) / "Generated.lean"
+                    script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 3, locals := fun _ => 0 }
+#guard ((Flow.execute unitCost 1 [] 100 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some """ + str(expected[0]) + """
+#guard ((Flow.execute unitCost 2 [] 100 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some """ + str(expected[1]) + """
+""", encoding="utf-8")
+                    checked = subprocess.run(
+                        [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                        text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                    cases = [{"entry": "sample", "input": [3] * n,
+                              "output": [expected[n - 1]] + [3] * (n - 1), "cost": 0}
+                             for n in (1, 2)]
+                    self.compare_c(cases, [source], directory)
+            metadata, _ = self.make_input(
+                directory, "typedef long long refine_index;\n"
+                "void sample(unsigned *values, refine_index n) {\n"
+                "switch (n) { if (n) { case 1: values[0] = 1; } }\n}",
+            )
+            self.assertIn("switch labels nested", self.emit(metadata, expected=1))
 
     def test_names_and_claimed_growth_do_not_select_the_program(self):
         with tempfile.TemporaryDirectory(prefix="refine-identity-") as directory:

@@ -1,4 +1,5 @@
 import Refine.HighLevel.Examples
+import Refine.HighLevel.Flow
 import Refine.Experiments.Feasibility
 
 namespace Refine.HighLevel.Tests
@@ -40,6 +41,101 @@ def loadPriced : CostModel where
 #guard Test.work unitCost 0 (.and (.nonzero (.const 0)) (.nonzero (.const 1))) == 5
 
 def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
+
+#guard (Flow.execute unitCost 0 [] 0 (.atom .skip) zeroState).isNone
+#guard (Flow.execute unitCost 0 [] 20
+  (.loop false none (.atom .skip) (.atom .skip)) zeroState).isNone
+
+example (n : Nat) :
+    ∀ fuel state result, 0 ≤ state.indices 0 →
+      Flow.execute unitCost n [] fuel
+        (.loop false (some (.index (.local 0)))
+          (.atom (.setIndex 0 (.sub (.local 0) (.const 1)))) (.atom .skip)) state = some result →
+      result.cost ≤ (state.indices 0).toNat * 20 + 20 := by
+  have h := Flow.loop_cost_le unitCost n [] (.index (.local 0))
+    (.atom (.setIndex 0 (.sub (.local 0) (.const 1)))) (.atom .skip)
+    (fun s => 0 ≤ s.indices 0) (fun s => (s.indices 0).toNat) 10 0
+    (by
+      intro fuel state result hinv ht hexec
+      cases fuel with
+      | zero => simp [Flow.execute] at hexec
+      | succ fuel =>
+        simp [Flow.execute, run] at hexec
+        subst result
+        simp [SignedIndex.work, unitCost])
+    (by
+      intro fuel state iteration next hinv ht hi hs
+      cases fuel with
+      | zero => simp [Flow.execute] at hi
+      | succ fuel =>
+        simp [Flow.execute, run] at hi hs
+        subst iteration
+        subst next
+        simp only [Scalar.eval, SignedIndex.eval, ne_eq] at ht
+        simp only [Scalar.eval, SignedIndex.eval]
+        simp_all
+        omega)
+  intro fuel state result hinv hexec
+  have cost := h fuel state result hinv hexec
+  simp [Scalar.work, SignedIndex.work, unitCost] at cost
+  omega
+
+example (n : Nat) :
+    ∀ fuel state result,
+      Flow.execute unitCost n [] fuel
+        (.loop false (some (.const 1)) .breakFlow (.atom .skip)) state = some result →
+      result.cost ≤ 10 := by
+  have h := Flow.loop_control_cost_le unitCost n [] (.const 1)
+    .breakFlow (.atom .skip) (fun _ => True) (fun _ => 0) 1 0
+    (by
+      intro fuel state result _ _ hexec
+      cases fuel with
+      | zero => simp [Flow.execute] at hexec
+      | succ fuel =>
+        simp [Flow.execute] at hexec
+        subst result
+        simp [unitCost])
+    (by
+      intro fuel state iteration next _ _ hi hc hs
+      cases fuel with
+      | zero => simp [Flow.execute] at hi
+      | succ fuel =>
+        simp [Flow.execute] at hi
+        subst iteration
+        simp at hc)
+  intro fuel state result hexec
+  have cost := h fuel state result trivial hexec
+  simp [Scalar.work, unitCost] at cost
+  omega
+
+example (n : Nat) :
+    ∀ fuel state result,
+      Flow.execute unitCost n [] fuel
+        (.loop false none .breakFlow (.atom .skip)) state = some result →
+      result.cost ≤ 10 := by
+  have h := Flow.loop_unconditional_cost_le unitCost n []
+    .breakFlow (.atom .skip) (fun _ => True) (fun _ => 0) 1 0
+    (by
+      intro fuel state result _ hexec
+      cases fuel with
+      | zero => simp [Flow.execute] at hexec
+      | succ fuel =>
+        simp [Flow.execute] at hexec
+        subst result
+        simp [unitCost])
+    (by
+      intro fuel state iteration next _ hi hc hs
+      cases fuel with
+      | zero => simp [Flow.execute] at hi
+      | succ fuel =>
+        simp [Flow.execute] at hi
+        subst iteration
+        simp at hc)
+  intro fuel state result hexec
+  have cost := h fuel state result trivial hexec
+  simp [unitCost] at cost
+  omega
+
 def skippedIncrement : Scalar :=
   .and (.const 0) (.increment (.word 0) 32 false false true)
 
@@ -76,6 +172,13 @@ def checkReference : IO Unit := do
 #print axioms runRange_cost_le
 #print axioms run_cost_le_budget
 #print axioms complexity_of_budget
+#print axioms Flow.loop_cost_le
+#print axioms Flow.loop_control_cost_le
+#print axioms Flow.loop_unconditional_cost_le
+#print axioms Flow.seq_cost_le
+#print axioms Flow.atom_complexity_iff
+#print axioms Flow.execute_more
+#print axioms Flow.execute_deterministic
 #print axioms bubbleSort_complexity
 #print axioms prefixSum_complexity
 #eval checkReference

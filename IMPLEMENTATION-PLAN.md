@@ -481,7 +481,7 @@ program has a completed, admission-free complexity proof through the
 and the user's BubbleSort proof still passes `check`. Marked arrays/fields
 and marked parameters/returns remain required in Steps 8 and 9.
 
-### Step 7: general control flow
+### Step 7: general control flow (in progress)
 
 Add ordinary mutable `while`, `for`, and `do while`, `switch` fall-through,
 `break`, `continue`, and `return`. Model the associated control outcomes
@@ -503,6 +503,21 @@ interpreter steps.
 bound or counter, must preserve its behavior, while ordinary bounded
 examples retain short proofs. If the general semantics destroys elementary
 proof usability, stop and repair it.
+
+**Progress:** A separate fuelled `Flow` evaluator and source-lowering path
+cover mutable loop bounds/counters and common structured control transfers.
+Decreasing-rank rules cover normal, control-transfer, and unconditional
+loops. Fuel stability, result uniqueness, and the bounded-DSL embedding
+are proved. A generated mutable loop has an admission-free complexity proof,
+and concrete mutable-loop executions agree with C. The original bounded
+examples retain their short proofs. General-flow bounds concern successful
+executions and do not prove termination.
+Gate B1 passes for this supported slice.
+
+Step 7 remains in progress: `case`/`default` labels nested inside
+conditionals or loops are rejected, and broader control-flow coverage and
+proof ergonomics remain to be completed. Mutable array indices and marked
+memory remain Step 8 work.
 
 ### Step 8: memory, arrays, structs, and pointers
 

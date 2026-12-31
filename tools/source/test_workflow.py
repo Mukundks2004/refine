@@ -101,6 +101,138 @@ end {self.module}
 """, encoding="utf-8")
         self.assertIn("VERIFIED:", self.cli("check", self.name))
 
+    def test_general_control_flow_workflow(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, "typedef long long refine_index;\n"
+            "void sample(unsigned *values, refine_index n) { return; }\n",
+        )
+        self.generate(metadata)
+        self.assertIn("Flow.HasComplexity", self.proof.read_text(encoding="utf-8"))
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+theorem complexity : True := by trivial
+end {self.module}
+""", encoding="utf-8")
+        self.assertIn("Lean proof audit", self.cli("check", self.name, expected=1))
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+theorem complexity : Flow.HasComplexity unitCost program growth := by
+  refine ⟨10, 1, ?_⟩
+  intro n hn fuel state result h
+  rcases fuel with _ | _ | _ | fuel <;>
+    simp_all [program, Flow.execute, Flow.Result.addCost, run, SignedIndex.work, unitCost, growth]
+  subst result
+  simp
+  omega
+end {self.module}
+""", encoding="utf-8")
+        output = self.cli("check", self.name)
+        self.assertIn("all terminating executions", output)
+        self.assertIn("termination is not established", output)
+
+    def test_mutable_loop_complexity_workflow(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, "typedef long long refine_index;\n"
+            "void sample(unsigned *values, refine_index n) { while (n > 0) n--; }\n",
+        )
+        self.generate(metadata)
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+private def loopTest : Scalar := .indexBinary .gt (.index (.local 0)) (.account [.conversion] (.const 0))
+private def loopBody : Flow := .atom (.scalarEval (.increment (.index 0) 0 true true true))
+private def loopProgram : Flow := .loop false (some loopTest) loopBody (.atom .skip)
+private theorem loop_bound (n : Nat) :
+    ∀ fuel state result, 0 ≤ state.indices 0 →
+      Flow.execute unitCost n [] fuel loopProgram state = some result →
+      result.cost ≤ (state.indices 0).toNat * 50 + 50 := by
+  have h := Flow.loop_cost_le unitCost n [] loopTest loopBody (.atom .skip)
+    (fun s => 0 ≤ s.indices 0) (fun s => (s.indices 0).toNat) 10 0
+    (by
+      intro fuel state result hinv ht hexec
+      cases fuel with
+      | zero => simp [Flow.execute] at hexec
+      | succ fuel =>
+        simp [loopBody, Flow.execute, run] at hexec
+        subst result
+        simp [Scalar.work, unitCost])
+    (by
+      intro fuel state iteration next hinv ht hi hs
+      cases fuel with
+      | zero => simp [Flow.execute] at hi
+      | succ fuel =>
+        simp [loopBody, Flow.execute, run] at hi hs
+        subst iteration
+        subst next
+        simp [loopTest, Scalar.eval, SignedIndex.eval, ScalarOp.eval] at ht
+        simp only [loopTest, Scalar.eval, SignedIndex.eval, ScalarTarget.write,
+          ScalarTarget.read, scalarCast]
+        simp_all
+        omega)
+  intro fuel state result hinv hexec
+  have cost := h fuel state result hinv (by simpa [loopProgram] using hexec)
+  simp [loopTest, Scalar.work, SignedIndex.work, eventWork, unitCost] at cost
+  omega
+theorem complexity : Flow.HasComplexity unitCost program growth := by
+  refine ⟨200, 1, ?_⟩
+  intro n hn fuel state result hexec
+  have h := Flow.seq_cost_le unitCost n [] (.atom (.setIndex 0 .size))
+    (.seq loopProgram (.atom .skip)) (fun _ => True) (fun s => s.indices 0 = (n : Int)) 2 (50*n+50)
+    (by
+      intro fuel state result _ he
+      cases fuel with
+      | zero => simp [Flow.execute] at he
+      | succ fuel =>
+        simp [Flow.execute, run] at he
+        subst result
+        simp [SignedIndex.work, SignedIndex.eval, unitCost])
+    (by
+      intro fuel state result hs he
+      have inner := Flow.seq_cost_le unitCost n [] loopProgram (.atom .skip)
+        (fun s => s.indices 0 = (n : Int)) (fun _ => True) (50*n+50) 0
+        (by
+          intro fuel state result hs he
+          have hp : 0 ≤ state.indices 0 := by omega
+          have cost := loop_bound n fuel state result hp he
+          simp [hs] at cost
+          constructor
+          · omega
+          · intro _; trivial)
+        (by
+          intro fuel state result _ he
+          cases fuel with
+          | zero => simp [Flow.execute] at he
+          | succ fuel =>
+            simp [Flow.execute, run] at he
+            subst result
+            simp)
+      simpa using inner fuel state result hs he)
+  have cost := h fuel state result trivial
+    (by simpa only [program, loopProgram, loopTest, loopBody] using hexec)
+  simp [growth] at *
+  omega
+end {self.module}
+""", encoding="utf-8")
+        output = self.cli("check", self.name)
+        self.assertIn("all terminating executions", output)
+
+    def test_switch_workspace_generated_program_builds(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, "typedef long long refine_index;\n"
+            "void sample(unsigned *values, refine_index n) {\n"
+            " switch (n) { case 1: values[0]++; break; default: return; }\n}\n",
+        )
+        self.generate(metadata)
+        built = subprocess.run(
+            [shutil.which("lake"), "build", self.module + ".Generated"],
+            cwd=frontend.ROOT, capture_output=True, text=True, encoding="utf-8", timeout=300,
+        )
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+
     def test_proof_preservation_and_failed_generation(self):
         metadata, source = self.sample()
         self.generate(metadata)

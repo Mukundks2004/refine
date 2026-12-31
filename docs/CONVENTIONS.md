@@ -196,11 +196,11 @@ Each source-bearing node has an absolute-file `span`: UTF-8 byte offsets
 locations for that span and retain original spelling/expansion information
 in Clang's `range` and `loc` fields. Type-only metadata may have a null span.
 
-The initial adapter accepts the declarations, `for`/`if`/compound statements,
+The adapter accepts declarations, `for`/`while`/`do`/`switch`/`if` statements,
 array indexing, integer literals, operators, and casts needed for the
 first workflow. It inspects the entire input translation unit, not just
-the selected entry body. Unsupported node kinds, including `while`,
-`return`, calls, and records, are reported with source locations rather
+the selected entry body. Unsupported node kinds, including calls and records,
+are reported with source locations rather
 than skipped. Globals, static/extern locals, variadic and volatile forms,
 and declarations from included files are also currently rejected.
 Ordinary macros in the single source file retain their locations.
@@ -215,14 +215,16 @@ use a fixed-range DSL; the lowering mode checks those conditions separately.
 `[--zig PATH] --emit-lean INPUT.refine.json` emits a complete Lean module
 to stdout, or a source-located error to stderr with nonzero exit and empty
 stdout. The default JSON-report mode is unchanged. The generated namespace
-is `Refine.Generated.F_<entry>` with `program : Cmd` and
+is `Refine.Generated.F_<entry>` with `program : Cmd` for bounded ranges
+or `program : Flow` for general control, and
 `growth n := n ^ exponent`. The growth is only the proposed conclusion;
 changing it does not change `program`. The source identity hashes UTF-8
 text with CRLF normalized to LF, making artifacts checkout-independent.
 
 Current statements include compound/null statements, scalar local
 declarations and expressions, branches, direct writes to the configured
-u32 array, and canonical `for` loops. Declaration IDs distinguish
+u32 array, general loops, `switch`, `break`, `continue`, and `return`.
+Labels nested inside conditionals or loops are rejected. Declaration IDs distinguish
 shadowed locals and lexical counters.
 
 Stage 6 additionally supports pure u32 subtraction, multiplication,
@@ -250,24 +252,27 @@ contract excludes division by zero and undefined signed arithmetic.
 Bitwise operations on marked integers remain unspecified and are rejected.
 
 Marked arrays/fields, marked function arguments/returns, and mutable
-marked locals as range bounds or array indices are not yet supported.
+marked locals as array indices are not yet supported.
 Scalar effects that write array elements as subexpressions, dereferences,
 and calls await the later memory and function stages. Unsupported cases
-are rejected, not modeled as naturals or silently converted. Step 7 owns
-mutable marked loop bounds/counters, Step 8 marked array elements/fields
+are rejected, not modeled as naturals or silently converted. The general
+control path supports mutable marked loop bounds/counters; Step 8 owns marked array elements/fields
 and indices, and Step 9 marked function arguments/returns.
 
 The compiler JSON parser accepts AST nesting up to 512 levels; deeper input
 is rejected. The original compact u32/range path is retained for previously
 supported examples, while broader scalar expressions use the scalar path.
+General control uses `Flow`; its input-size parameter is copied into mutable
+state, while costs and growth retain the original input size. Array indices
+that refer to a modified size parameter are rejected.
 
-A range must declare one initialized marked counter, have a nonnegative
+A compact range must declare one initialized marked counter, have a nonnegative
 constant lower bound, test `counter < bound`, and increment by `++`.
 Bounds/indices allow affine addition/subtraction of constants, size, and
 active outer counters. They cannot read mutable word locals or the current
 counter in its own bound. Size and active counters cannot be assigned in
 the body. Side effects, pointer aliases, non-unit increments, and unsupported
-casts are rejected rather than approximated as a range.
+casts are not approximated as a range; compatible cases use general control.
 
 Signed affine expressions are collected before conversion to `Index`;
 subtraction is applied only once to the complete positive/negative sums.
@@ -349,6 +354,26 @@ They depend only on standard logical axioms, not admissions. The library
 does not import the prototype. Its tests import the unchanged prototype
 to compare outputs and exact costs, including wraparound cases.
 
+General control uses `Flow.execute`, whose fuel bounds interpreter evaluation
+only. `none` means the supplied fuel did not produce a result; it is not an
+execution result or a modeled cost. `Flow.HasComplexity` bounds the cost of
+every successful execution at every fuel, uniformly over states and sizes.
+It does not establish termination. `Flow.loop_cost_le` supplies an invariant
+and decreasing-rank rule for loops whose body and step complete normally.
+`Flow.loop_control_cost_le` also handles loop control transfers, and
+`Flow.loop_unconditional_cost_le` covers loops without a test. The
+`Flow.execute_more` and `Flow.execute_deterministic` theorems establish
+fuel stability and uniqueness of successful results, and
+`Flow.atom_complexity_iff` connects the existing bounded DSL to `Flow`.
+Broader proof
+ergonomics remain in progress.
+
+General-loop conditions charge their conservative scalar work and a
+`rangeCheck`; continuing iterations also charge `rangeStep`. A `switch`
+charges its test, branch overhead, and one `wordEq` per arm, conservatively
+including the default arm. Each explicit `break`, `continue`, and `return`
+charges one branch event. Fuel itself is never charged.
+
 ## Generated-file ownership and theorem (Step 5)
 
 From the project root:
@@ -372,7 +397,8 @@ The workspace is `Refine\Workspace\<name>`:
   The header records the generator format, pinned compiler/target/model,
   normalized source identity, and metadata identity.
 - `Proof.lean` imports that module and declares one user-facing
-  `complexity : HasComplexity unitCost program growth` theorem. It starts
+  `complexity : HasComplexity unitCost program growth` theorem for `Cmd`,
+  or `Flow.HasComplexity unitCost program growth` for `Flow`. It starts
   with an explicitly unfinished `sorry`. No reference solution is imported.
   The theorem bounds actual execution uniformly over arbitrary sizes and
   initial states; the proposed bound is a conclusion, never a premise.
@@ -399,7 +425,8 @@ successfully building a `sorry` does not verify a bound.
 
 The well-behaved-C assumption above remains explicit; input helpers do not
 prove memory safety or source equivalence. The bounded runner itself
-terminates. General signed/mutable C semantics remain later steps.
+terminates. The checker explicitly reports that general-flow termination
+has not been established.
 
 Gate A is exercised by generating all three acceptance programs, importing
 them into separate completed 7/4/4-line proof clients, and passing `check`.

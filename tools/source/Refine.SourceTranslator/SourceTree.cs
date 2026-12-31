@@ -11,7 +11,8 @@ internal sealed class SourceTree
         "CompoundStmt", "DeclStmt", "ForStmt", "IfStmt", "NullStmt", "BinaryOperator",
         "CompoundAssignOperator", "UnaryOperator", "IntegerLiteral", "CharacterLiteral", "DeclRefExpr",
         "ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ArraySubscriptExpr",
-        "ConditionalOperator",
+        "ConditionalOperator", "WhileStmt", "DoStmt", "SwitchStmt", "CaseStmt",
+        "DefaultStmt", "BreakStmt", "ContinueStmt", "ReturnStmt", "ConstantExpr",
     ];
     private static readonly HashSet<string> IdProperties =
         ["id", "previousDecl", "typeAliasDeclId", "referencedMemberDecl"];

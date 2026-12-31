@@ -97,10 +97,11 @@ frontend without restore or dependency rebuilds. `--zig PATH` overrides
 `REFINE_ZIG` and PATH for generation. The original JSON inspection and
 `--emit-lean` stdout interfaces remain available through the same launcher.
 
-This is the checked canonical-loop/u32 subset, not the full planned C
-dialect. Fixed-width scalar expressions and marked locals are supported;
-general mutable loops, calls, structs, recursion, floating point, and
-allocation remain incomplete. See
+This is not the full planned C dialect. Fixed-width scalar expressions,
+marked locals, and an initial general-control path are supported; mutable
+array indices, calls, structs, recursion, floating point, and allocation
+remain incomplete. General-flow complexity proofs bound terminating runs,
+but do not prove termination. See
 `CONVENTIONS.md` for precise current boundaries and the well-behaved-C
 assumption; the workflow does not prove memory safety or functional
 correctness.

@@ -1,0 +1,449 @@
+import Refine.HighLevel.Bounds
+
+namespace Refine.HighLevel
+
+inductive Flow where
+  | atom : Cmd → Flow
+  | seq : Flow → Flow → Flow
+  | branch : Scalar → Flow → Flow → Flow
+  | loop : Bool → Option Scalar → Flow → Flow → Flow
+  | switch : Scalar → List (Option Scalar × Flow) → Flow
+  | breakFlow | continueFlow | returnFlow
+
+namespace Flow
+
+inductive Control where
+  | normal | breakFlow | continueFlow | returnFlow
+deriving Repr, DecidableEq
+
+structure Result where
+  state : State
+  control : Control
+  cost : Nat
+
+def Result.addCost (cost : Nat) (result : Result) : Result :=
+  { result with cost := cost + result.cost }
+
+def findCase (n : Nat) (env : List Nat) (state : State) (value : Int) :
+    List (Option Scalar × Flow) → Option (List (Option Scalar × Flow))
+  | [] => none
+  | entry :: rest =>
+    match entry.1 with
+    | none => findCase n env state value rest
+    | some label =>
+      if (label.eval n env state).2 = value then some (entry :: rest)
+      else findCase n env state value rest
+
+def findDefault : List (Option Scalar × Flow) → List (Option Scalar × Flow)
+  | [] => []
+  | (none, body) :: rest => (none, body) :: rest
+  | _ :: rest => findDefault rest
+
+def selectedCases (n : Nat) (env : List Nat) (state : State) (value : Int)
+    (cases : List (Option Scalar × Flow)) : List (Option Scalar × Flow) :=
+  (findCase n env state value cases).getD (findDefault cases)
+
+mutual
+
+def execute (model : CostModel) (n : Nat) (env : List Nat) :
+    Nat → Flow → State → Option Result
+  | 0, _, _ => none
+  | _ + 1, .atom cmd, state =>
+    let result := run model n env cmd state
+    some ⟨result.1, .normal, result.2⟩
+  | fuel + 1, .seq a b, state => do
+    let first ← execute model n env fuel a state
+    if first.control = .normal then
+      let second ← execute model n env fuel b first.state
+      some (second.addCost first.cost)
+    else some first
+  | fuel + 1, .branch test yes no, state => do
+    let tested := test.eval n env state
+    let result ← execute model n env fuel
+      (if tested.2 ≠ 0 then yes else no) tested.1
+    some (result.addCost (test.work model n + model.charge n .branch))
+  | fuel + 1, .loop first test body step, state => do
+    let tested := if first then (state, (1 : Int)) else
+      match test with
+      | none => (state, 1)
+      | some e => e.eval n env state
+    let testCost := if first then 0 else
+      (match test with | none => 0 | some e => e.work model n) +
+        model.charge n .rangeCheck
+    if tested.2 = 0 then
+      some ⟨tested.1, .normal, testCost⟩
+    else
+      let iteration ← execute model n env fuel body tested.1
+      let spent := testCost + iteration.cost
+      match iteration.control with
+      | .breakFlow => some ⟨iteration.state, .normal, spent⟩
+      | .returnFlow => some (iteration.addCost testCost)
+      | .normal | .continueFlow =>
+        let next ← execute model n env fuel step iteration.state
+        let spent := spent + next.cost + model.charge n .rangeStep
+        match next.control with
+        | .breakFlow => some ⟨next.state, .normal, spent⟩
+        | .returnFlow => some ⟨next.state, .returnFlow, spent⟩
+        | .normal | .continueFlow =>
+          let rest ← execute model n env fuel (.loop false test body step) next.state
+          some (rest.addCost spent)
+  | fuel + 1, .switch test cases, state => do
+    let tested := test.eval n env state
+    let result ← executeCases model n env fuel (selectedCases n env tested.1 tested.2 cases) tested.1
+    let control := if result.control = .breakFlow then Control.normal else result.control
+    some ⟨result.state, control,
+      test.work model n + model.charge n .branch +
+        cases.length * model.charge n .wordEq + result.cost⟩
+  | _ + 1, .breakFlow, state =>
+    some ⟨state, .breakFlow, model.charge n .branch⟩
+  | _ + 1, .continueFlow, state =>
+    some ⟨state, .continueFlow, model.charge n .branch⟩
+  | _ + 1, .returnFlow, state =>
+    some ⟨state, .returnFlow, model.charge n .branch⟩
+
+def executeCases (model : CostModel) (n : Nat) (env : List Nat) :
+    Nat → List (Option Scalar × Flow) → State → Option Result
+  | 0, _, _ => none
+  | _ + 1, [], state => some ⟨state, .normal, 0⟩
+  | fuel + 1, (_, body) :: rest, state => do
+    let first ← execute model n env fuel body state
+    if first.control = .normal then
+      let next ← executeCases model n env fuel rest first.state
+      some (next.addCost first.cost)
+    else some first
+
+end
+
+private def ExecutionExtends {α : Type} (a b : Option α) : Prop :=
+  ∀ x, a = some x → b = some x
+
+private theorem bind_extends {α β : Type} {a b : Option α} {f g : α → Option β}
+    (hab : ExecutionExtends a b) (hfg : ∀ x, ExecutionExtends (f x) (g x)) :
+    ExecutionExtends (a >>= f) (b >>= g) := by
+  intro x hx
+  cases ha : a with
+  | none => simp [ha] at hx
+  | some v =>
+    have hb := hab v ha
+    simp [ha] at hx
+    simp [hb]
+    exact hfg v x hx
+
+private theorem extends_refl {α : Type} (a : Option α) : ExecutionExtends a a := by
+  intro _ h
+  exact h
+
+set_option linter.unusedSimpArgs false in
+private theorem execute_succ_and_cases (model : CostModel) (n : Nat) (env : List Nat) :
+    ∀ fuel,
+      (∀ program state, ExecutionExtends (execute model n env fuel program state)
+        (execute model n env (fuel + 1) program state)) ∧
+      (∀ cases state, ExecutionExtends (executeCases model n env fuel cases state)
+        (executeCases model n env (fuel + 1) cases state)) := by
+  intro fuel
+  induction fuel with
+  | zero => constructor <;> intro _ _ result h <;> simp [execute, executeCases] at h
+  | succ fuel ih =>
+    obtain ⟨ihe, ihc⟩ := ih
+    constructor
+    · intro program state
+      cases program <;> simp only [execute]
+      case atom => exact extends_refl _
+      case seq a b =>
+        apply bind_extends (ihe a state)
+        intro first
+        by_cases h : first.control = .normal
+        · simp only [h, ite_true]
+          exact bind_extends (ihe b first.state) (fun _ => extends_refl _)
+        · simp only [h, ite_false]
+          exact extends_refl _
+      case branch test yes no => exact bind_extends (ihe _ _) (fun _ => extends_refl _)
+      case loop first test body step =>
+        let tested : State × Int := if first then (state, 1) else
+          match test with | none => (state, 1) | some e => e.eval n env state
+        change ExecutionExtends (if tested.2 = 0 then _ else _) (if tested.2 = 0 then _ else _)
+        by_cases htest : tested.2 = 0
+        · simp only [htest, ite_true]
+          exact extends_refl _
+        · simp only [htest, ite_false]
+          apply bind_extends (ihe body _)
+          intro iteration
+          cases hc : iteration.control <;> simp only [hc]
+          all_goals first
+          | exact extends_refl _
+          | apply bind_extends (ihe step iteration.state)
+            intro next
+            cases hnext : next.control <;> simp only [hnext]
+            all_goals first
+            | exact extends_refl _
+            | exact bind_extends (ihe _ next.state) (fun _ => extends_refl _)
+      case switch test cases => exact bind_extends (ihc _ _) (fun _ => extends_refl _)
+      case breakFlow => exact extends_refl _
+      case continueFlow => exact extends_refl _
+      case returnFlow => exact extends_refl _
+    · intro cases state
+      cases cases <;> simp only [executeCases]
+      case nil => exact extends_refl _
+      case cons head tail =>
+        apply bind_extends (ihe head.2 state)
+        intro first
+        by_cases h : first.control = .normal
+        · simp only [h, ite_true]
+          exact bind_extends (ihc tail first.state) (fun _ => extends_refl _)
+        · simp only [h, ite_false]
+          exact extends_refl _
+
+theorem execute_more (model : CostModel) (n : Nat) (env : List Nat)
+    (program : Flow) (state : State) (result : Result) {fuel more : Nat}
+    (hle : fuel ≤ more) (h : execute model n env fuel program state = some result) :
+    execute model n env more program state = some result := by
+  induction hle with
+  | refl => exact h
+  | @step more _ ih =>
+    exact (execute_succ_and_cases model n env more).1 program state result ih
+
+theorem execute_deterministic (model : CostModel) (n : Nat) (env : List Nat)
+    (program : Flow) (state : State) {fuel more : Nat} {first second : Result}
+    (hfirst : execute model n env fuel program state = some first)
+    (hsecond : execute model n env more program state = some second) :
+    first = second := by
+  rcases Nat.le_total fuel more with hle | hle
+  · have h := execute_more model n env program state first hle hfirst
+    exact Option.some.inj (h.symm.trans hsecond)
+  · have h := execute_more model n env program state second hle hsecond
+    exact Option.some.inj (hfirst.symm.trans h)
+
+def Terminates (model : CostModel) (n : Nat) (program : Flow) (state : State) : Prop :=
+  ∃ fuel result, execute model n [] fuel program state = some result
+
+def HasComplexity (model : CostModel) (program : Flow) (growth : Nat → Nat) : Prop :=
+  ∃ coefficient threshold : Nat,
+    ∀ n, threshold ≤ n → ∀ fuel state result,
+      execute model n [] fuel program state = some result →
+      result.cost ≤ growth n * coefficient
+
+theorem atom_complexity_iff (model : CostModel) (program : Cmd) (growth : Nat → Nat) :
+    HasComplexity model (.atom program) growth ↔
+      Refine.HighLevel.HasComplexity model program growth := by
+  constructor
+  · rintro ⟨coefficient, threshold, h⟩
+    refine ⟨coefficient, threshold, ?_⟩
+    intro n hn state
+    exact h n hn 1 state ⟨(run model n [] program state).1, .normal,
+      (run model n [] program state).2⟩ rfl
+  · rintro ⟨coefficient, threshold, h⟩
+    refine ⟨coefficient, threshold, ?_⟩
+    intro n hn fuel state result hexec
+    cases fuel with
+    | zero => simp [execute] at hexec
+    | succ fuel =>
+      simp [execute] at hexec
+      subst result
+      exact h n hn state
+
+theorem seq_cost_le (model : CostModel) (n : Nat) (env : List Nat) (a b : Flow)
+    (pre mid : State → Prop) (aBound bBound : Nat)
+    (ha : ∀ fuel state result, pre state →
+      execute model n env fuel a state = some result →
+      result.cost ≤ aBound ∧ (result.control = .normal → mid result.state))
+    (hb : ∀ fuel state result, mid state →
+      execute model n env fuel b state = some result → result.cost ≤ bBound) :
+    ∀ fuel state result, pre state →
+      execute model n env fuel (.seq a b) state = some result →
+      result.cost ≤ aBound + bBound := by
+  intro fuel state result hpre hexec
+  cases fuel with
+  | zero => simp [execute] at hexec
+  | succ fuel =>
+    simp only [execute] at hexec
+    cases hfirst : execute model n env fuel a state with
+    | none => simp [hfirst] at hexec
+    | some first =>
+      obtain ⟨hcost, hmid⟩ := ha fuel state first hpre hfirst
+      by_cases hnormal : first.control = .normal
+      · simp [hfirst, hnormal] at hexec
+        cases hsecond : execute model n env fuel b first.state with
+        | none => simp [hsecond] at hexec
+        | some second =>
+          have hcost' := hb fuel first.state second (hmid hnormal) hsecond
+          simp [hsecond] at hexec
+          subst result
+          simp only [Result.addCost]
+          omega
+      · simp [hfirst, hnormal] at hexec
+        subst result
+        omega
+
+theorem loop_cost_le (model : CostModel) (n : Nat) (env : List Nat) (test : Scalar)
+    (body step : Flow) (inv : State → Prop) (rank : State → Nat) (bodyBound stepBound : Nat)
+    (hbody : ∀ fuel state result, inv state → (test.eval n env state).2 ≠ 0 →
+      execute model n env fuel body (test.eval n env state).1 = some result →
+      result.control = .normal ∧ result.cost ≤ bodyBound)
+    (hstep : ∀ fuel state iteration next, inv state → (test.eval n env state).2 ≠ 0 →
+      execute model n env fuel body (test.eval n env state).1 = some iteration →
+      execute model n env fuel step iteration.state = some next →
+      next.control = .normal ∧ next.cost ≤ stepBound ∧ inv next.state ∧
+        rank next.state < rank state) :
+    ∀ fuel state result, inv state →
+      execute model n env fuel (.loop false (some test) body step) state = some result →
+      result.cost ≤ (test.work model n + model.charge n .rangeCheck) +
+        (rank state + 1) * (test.work model n + model.charge n .rangeCheck + bodyBound +
+          stepBound + model.charge n .rangeStep) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro state result hinv h
+    simp [execute] at h
+  | succ fuel ih =>
+    intro state result hinv h
+    simp only [execute, Bool.false_eq_true, ite_false] at h
+    by_cases ht : (test.eval n env state).2 = 0
+    · simp [ht] at h
+      subst result
+      simp
+    · simp only [ht, ite_false] at h
+      cases hi : execute model n env fuel body (test.eval n env state).1 with
+      | none => simp [hi] at h
+      | some iteration =>
+        obtain ⟨hc, hcost⟩ := hbody fuel state iteration hinv ht hi
+        simp [hi, hc] at h
+        cases hs : execute model n env fuel step iteration.state with
+        | none => simp [hs] at h
+        | some next =>
+          obtain ⟨hcn, hstepcost, hninv, hdecrease⟩ := hstep fuel state iteration next hinv ht hi hs
+          simp [hs, hcn] at h
+          cases hr : execute model n env fuel (.loop false (some test) body step) next.state with
+          | none => simp [hr] at h
+          | some rest =>
+            have hrec := ih next.state rest hninv hr
+            simp [hr] at h
+            subst result
+            simp only [Result.addCost]
+            have hmul := Nat.mul_le_mul_right
+              (test.work model n + model.charge n .rangeCheck + bodyBound +
+                stepBound + model.charge n .rangeStep)
+              (show rank next.state + 1 ≤ rank state by omega)
+            simp only [Nat.add_mul, Nat.one_mul] at *
+            omega
+
+theorem loop_control_cost_le (model : CostModel) (n : Nat) (env : List Nat) (test : Scalar)
+    (body step : Flow) (inv : State → Prop) (rank : State → Nat) (bodyBound stepBound : Nat)
+    (hbody : ∀ fuel state result, inv state → (test.eval n env state).2 ≠ 0 →
+      execute model n env fuel body (test.eval n env state).1 = some result →
+      result.cost ≤ bodyBound)
+    (hstep : ∀ fuel state iteration next, inv state → (test.eval n env state).2 ≠ 0 →
+      execute model n env fuel body (test.eval n env state).1 = some iteration →
+      (iteration.control = .normal ∨ iteration.control = .continueFlow) →
+      execute model n env fuel step iteration.state = some next →
+      next.cost ≤ stepBound ∧ ((next.control = .normal ∨ next.control = .continueFlow) →
+        inv next.state ∧ rank next.state < rank state)) :
+    ∀ fuel state result, inv state →
+      execute model n env fuel (.loop false (some test) body step) state = some result →
+      result.cost ≤ (test.work model n + model.charge n .rangeCheck) +
+        (rank state + 1) * (test.work model n + model.charge n .rangeCheck + bodyBound +
+          stepBound + model.charge n .rangeStep) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro state result hinv h
+    simp [execute] at h
+  | succ fuel ih =>
+    intro state result hinv h
+    simp only [execute, Bool.false_eq_true, ite_false] at h
+    by_cases ht : (test.eval n env state).2 = 0
+    · simp [ht] at h
+      subst result
+      simp
+    · simp only [ht, ite_false] at h
+      cases hi : execute model n env fuel body (test.eval n env state).1 with
+      | none => simp [hi] at h
+      | some iteration =>
+        have hcost := hbody fuel state iteration hinv ht hi
+        cases hc : iteration.control <;> simp [hi, hc] at h
+        all_goals first
+        | subst result; dsimp only [Result.addCost]; simp only [Nat.add_mul, Nat.one_mul] at *; omega
+        | cases hs : execute model n env fuel step iteration.state with
+          | none => simp [hs] at h
+          | some next =>
+            obtain ⟨hstepcost, hprogress⟩ :=
+              hstep fuel state iteration next hinv ht hi (by simp [hc]) hs
+            cases hcn : next.control <;> simp [hs, hcn] at h
+            all_goals first
+            | subst result; dsimp only [Result.addCost]; simp only [Nat.add_mul, Nat.one_mul] at *; omega
+            | obtain ⟨hninv, hdecrease⟩ := hprogress (by simp [hcn])
+              cases hr : execute model n env fuel (.loop false (some test) body step) next.state with
+              | none => simp [hr] at h
+              | some rest =>
+                have hrec := ih next.state rest hninv hr
+                simp [hr] at h
+                subst result
+                simp only [Result.addCost]
+                have hmul := Nat.mul_le_mul_right
+                  (test.work model n + model.charge n .rangeCheck + bodyBound +
+                    stepBound + model.charge n .rangeStep)
+                  (show rank next.state + 1 ≤ rank state by omega)
+                simp only [Nat.add_mul, Nat.one_mul] at *
+                omega
+
+theorem loop_unconditional_cost_le (model : CostModel) (n : Nat) (env : List Nat)
+    (body step : Flow) (inv : State → Prop) (rank : State → Nat) (bodyBound stepBound : Nat)
+    (hbody : ∀ fuel state result, inv state →
+      execute model n env fuel body state = some result → result.cost ≤ bodyBound)
+    (hstep : ∀ fuel state iteration next, inv state →
+      execute model n env fuel body state = some iteration →
+      (iteration.control = .normal ∨ iteration.control = .continueFlow) →
+      execute model n env fuel step iteration.state = some next →
+      next.cost ≤ stepBound ∧ ((next.control = .normal ∨ next.control = .continueFlow) →
+        inv next.state ∧ rank next.state < rank state)) :
+    ∀ fuel state result, inv state →
+      execute model n env fuel (.loop false none body step) state = some result →
+      result.cost ≤ (rank state + 1) * (model.charge n .rangeCheck + bodyBound +
+        stepBound + model.charge n .rangeStep) := by
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro state result hinv h
+    simp [execute] at h
+  | succ fuel ih =>
+    intro state result hinv h
+    simp only [execute, Bool.false_eq_true, ite_false, show (1 : Int) ≠ 0 by decide] at h
+    cases hi : execute model n env fuel body state with
+    | none => simp [hi] at h
+    | some iteration =>
+      have hcost := hbody fuel state iteration hinv hi
+      cases hc : iteration.control <;> simp [hi, hc] at h
+      all_goals first
+      | subst result; dsimp only [Result.addCost]; simp only [Nat.add_mul, Nat.one_mul] at *; omega
+      | cases hs : execute model n env fuel step iteration.state with
+        | none => simp [hs] at h
+        | some next =>
+          obtain ⟨hstepcost, hprogress⟩ := hstep fuel state iteration next hinv hi (by simp [hc]) hs
+          cases hcn : next.control <;> simp [hs, hcn] at h
+          all_goals first
+          | subst result; dsimp only [Result.addCost]; simp only [Nat.add_mul, Nat.one_mul] at *; omega
+          | obtain ⟨hninv, hdecrease⟩ := hprogress (by simp [hcn])
+            cases hr : execute model n env fuel (.loop false none body step) next.state with
+            | none => simp [hr] at h
+            | some rest =>
+              have hrec := ih next.state rest hninv hr
+              simp [hr] at h
+              subst result
+              simp only [Result.addCost]
+              have hmul := Nat.mul_le_mul_right
+                (model.charge n .rangeCheck + bodyBound + stepBound + model.charge n .rangeStep)
+                (show rank next.state + 1 ≤ rank state by omega)
+              simp only [Nat.add_mul, Nat.one_mul] at *
+              omega
+
+theorem complexity_of_budget (model : CostModel) (program : Flow) (growth budget : Nat → Nat)
+    (coefficient threshold : Nat)
+    (hcost : ∀ n fuel state result, execute model n [] fuel program state = some result →
+      result.cost ≤ budget n)
+    (hbound : ∀ n, threshold ≤ n → budget n ≤ growth n * coefficient) :
+    HasComplexity model program growth := by
+  refine ⟨coefficient, threshold, ?_⟩
+  intro n hn fuel state result hexec
+  exact Nat.le_trans (hcost n fuel state result hexec) (hbound n hn)
+
+end Flow
+end Refine.HighLevel

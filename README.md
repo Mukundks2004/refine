@@ -5,7 +5,7 @@ proof-friendly Lean DSL for running-time analysis under a RAM cost model.
 The user supplies a proposed complexity bound and completes one Lean
 complexity theorem.
 
-**Current status: Step 6 complete for scalar expressions; usable translation/proof workflow.** The typed C
+**Current status: Step 6 complete; Step 7 in progress.** The typed C
 frontend generates Lean DSL programs for the three acceptance algorithms.
 Completed Lean proofs establish O(n^2) for the generated bubble sort and
 O(n) for generated prefix sum and increment-all, for arbitrary input sizes.
@@ -80,8 +80,8 @@ python -B tools\feasibility\test_feasibility.py FeasibilityTests.test_reusable_c
 
 The test checks proof axioms, primitive/branch/loop costs, and exact
 output/cost agreement with the preserved experiment. The initial range
-indices are nonnegative naturals; marked scalar locals use `Int`, while
-general control, memory, and function propagation remain in Steps 7-9. See
+indices are nonnegative naturals; marked scalar locals use `Int`. General
+control is being added in Step 7; memory and function propagation remain in Steps 8-9. See
 `docs\CONVENTIONS.md` for the library and cost-policy boundaries.
 
 ## Inspect a C input
@@ -123,10 +123,11 @@ Checked-in `Refine\Generated` modules are actual translator outputs;
 bodies against those definitions. No generated program is hand-repaired.
 The proposed growth changes the theorem's claim, not the program.
 
-The current lowering supports u32 array data/locals, addition, assignments,
-comparisons/branches, and checked canonical nested loops with pure affine
-index bounds. It rejects mutable counters/bounds, effects in index
-expressions, pointer aliases, and unsupported casts. Signed expressions
+The current lowering supports scalar expressions, checked canonical ranges,
+and a separate general-control path for mutable loops, switch and control
+transfers. Dynamic array indices and indices that read a modified size
+parameter are not yet supported; pointer aliases and unsupported casts are
+rejected. Signed expressions
 are normalized as a whole before converting to the nonnegative DSL.
 Explicit operation events conservatively charge source work removed by
 normalization; these are not exact C instruction counts.
@@ -152,7 +153,9 @@ complexity theorems; they are not their input-size domain.
 | `Refine\Generated`, `Refine\Proofs` | Deterministic generated programs and separate completed complexity proofs. |
 
 Step 5 preserves the small-proof interface through the usable command
-workflow. Step 6 supports scalar expressions and marked locals;
-marked arrays/fields and function parameters/returns are planned for
+workflow. Step 6 supports scalar expressions and marked locals. General-flow
+complexity proofs bound terminating executions and do not establish termination;
+their invariant proof support is still in progress.
+Marked arrays/fields and function parameters/returns are planned for
 Steps 8 and 9. The supported slice and limits are in `docs\CONVENTIONS.md`. Legacy
 sources remain recoverable in Git history.

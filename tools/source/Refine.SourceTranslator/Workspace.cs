@@ -61,6 +61,8 @@ internal sealed class Workspace(string root, string name)
         var manifest = new Manifest(GeneratorVersion, Target, Module,
             Path.GetRelativePath(root, metadata), Path.GetRelativePath(root, source),
             metadataHash, sourceHash, Hash(generated));
+        var predicate = generated.Contains("\ndef program : Flow :=", StringComparison.Ordinal)
+            ? "Flow.HasComplexity" : "HasComplexity";
         var proof = $"""
             -- This file is yours. Regeneration never overwrites it.
             -- Replace sorry with your proof; the check command rejects unfinished proofs.
@@ -70,7 +72,7 @@ internal sealed class Workspace(string root, string name)
 
             open Refine.HighLevel
 
-            theorem complexity : HasComplexity unitCost program growth := by
+            theorem complexity : {predicate} unitCost program growth := by
               sorry
 
             end {Module}
@@ -126,6 +128,9 @@ internal sealed class Workspace(string root, string name)
             throw new FrontendException($"proof file is missing: {ProofPath}; run generate");
         var proofHash = HashFile(ProofPath);
         var manifestHash = HashFile(ManifestPath);
+        var flowProgram = File.ReadAllText(GeneratedPath)
+            .Contains("\ndef program : Flow :=", StringComparison.Ordinal);
+        var predicate = flowProgram ? "Refine.HighLevel.Flow.HasComplexity" : "Refine.HighLevel.HasComplexity";
         Console.WriteLine($"Checking {Module}.complexity ...");
         var built = await Program.Run("lake", ["build", Module + ".Proof"],
             workingDirectory: root, timeoutSeconds: 300, label: "Lean build");
@@ -134,7 +139,7 @@ internal sealed class Workspace(string root, string name)
         var script = $"""
             import {Module}.Proof
             open Refine.HighLevel
-            example : Refine.HighLevel.HasComplexity Refine.HighLevel.unitCost {Module}.program {Module}.growth :=
+            example : {predicate} Refine.HighLevel.unitCost {Module}.program {Module}.growth :=
               {Module}.complexity
             #print axioms {Module}.complexity
             """;
@@ -153,7 +158,9 @@ internal sealed class Workspace(string root, string name)
         EnsureCurrent();
         if (HashFile(ProofPath) != proofHash || HashFile(ManifestPath) != manifestHash)
             throw new FrontendException("proof or generation snapshot changed during checking; run check again");
-        Console.WriteLine("VERIFIED: the generated program has the claimed complexity; no admissions or custom axioms.");
+        Console.WriteLine(flowProgram
+            ? "VERIFIED: all terminating executions have the claimed complexity; termination is not established; no admissions or custom axioms."
+            : "VERIFIED: the generated program has the claimed complexity; no admissions or custom axioms.");
     }
 
     private void EnsureCurrent()
