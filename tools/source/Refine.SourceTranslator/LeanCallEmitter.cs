@@ -228,9 +228,9 @@ internal sealed partial class LeanEmitter
     private List<string> PrepareLogicalCalls(JsonObject node, JsonObject[] children, Scope scope)
     {
         var steps = PrepareCalls(children[0], scope);
-        var test = ScalarExpression(children[0], scope);
+        var test = ScalarTest(children[0], scope);
         var right = PrepareCalls(children[1], scope);
-        var value = ScalarExpression(children[1], scope);
+        var value = ScalarTest(children[1], scope);
         var result = NewMemoryObject(MemoryTypeOf(node));
         right.Add($".atom (.scalarEval (.memoryWrite ({result.Address}) 32 true false " +
             $"(.boolean ({value.Text}))))");
@@ -247,7 +247,7 @@ internal sealed partial class LeanEmitter
     private List<string> PrepareConditionalCalls(JsonObject node, JsonObject[] children, Scope scope)
     {
         var steps = PrepareCalls(children[0], scope);
-        var test = ScalarExpression(children[0], scope);
+        var test = ScalarTest(children[0], scope);
         var yes = PrepareCalls(children[1], scope);
         var no = PrepareCalls(children[2], scope);
         if (Canonical(node) == "void")

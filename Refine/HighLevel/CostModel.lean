@@ -77,6 +77,13 @@ def ScalarOp.indexPrimitive : ScalarOp → Primitive
   | .bitAnd | .bitOr | .bitXor => .wordBit
   | .shiftLeft | .shiftRight => .wordShift
 
+def DoubleOp.primitive : DoubleOp → Primitive
+  | .add => .doubleAdd
+  | .sub => .doubleSub
+  | .mul => .doubleMul
+  | .div => .doubleDiv
+  | _ => .doubleCompare
+
 mutual
 
 def Scalar.work (model : CostModel) (n : Nat) : Scalar → Nat
@@ -117,6 +124,17 @@ def Scalar.work (model : CostModel) (n : Nat) : Scalar → Nat
     address.work model n + model.charge n .load + value.work model n +
       model.charge n (if marked then op.indexPrimitive else op.primitive) +
       model.charge n .conversion + model.charge n .store
+  | .doubleConst _ => model.charge n .doubleConst
+  | .doubleNeg a => a.work model n + model.charge n .doubleSub
+  | .doubleTruth a => a.work model n + model.charge n .doubleCompare
+  | .doubleBinary op a b => a.work model n + b.work model n + model.charge n op.primitive
+  | .intToDouble a | .doubleToInt _ _ a => a.work model n + model.charge n .conversion
+  | .doubleMemoryWrite address value =>
+    address.work model n + value.work model n + model.charge n .store
+  | .doubleMemoryModify address op format _ value =>
+    address.work model n + model.charge n .load + value.work model n +
+      model.charge n op.primitive + model.charge n .store +
+      (match format with | .binary64 => 0 | .integer .. => 2 * model.charge n .conversion)
   | .pointerNonzero pointer => pointer.work model n + model.charge n .logic
   | .pointerEqual left right =>
     left.work model n + right.work model n + model.charge n .wordEq

@@ -27,6 +27,7 @@ inductive MemoryValue where
   | uninitialized
   | integer : Nat → Bool → Int → MemoryValue
   | index : Int → MemoryValue
+  | binary64 : UInt64 → MemoryValue
   | pointer : Option Address → MemoryValue
 deriving Repr, DecidableEq
 

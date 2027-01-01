@@ -335,6 +335,35 @@ end {self.module}
 """, encoding="utf-8")
         self.assertIn("VERIFIED:", self.cli("check", self.name))
 
+    def test_binary64_complexity_without_numerical_reasoning(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, "typedef long long refine_index;\n"
+            "void sample(double *values, refine_index n) { values[0] = values[0] * 2.0 + 0.5; }\n",
+            arrays={"values": {"element_type": "double", "access": "read_write",
+                               "length_parameter": "n"}},
+            complexity={"kind": "worst_case_upper", "growth": {"kind": "power", "exponent": 0}},
+        )
+        self.generate(metadata)
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+theorem complexity : Flow.HasComplexity unitCost program growth := by
+  apply Flow.complexity_of_budget unitCost program growth (fun _ => 20) 20 1
+  · intro n
+    have atom (cmd : Cmd) :
+        Flow.CostBound unitCost n [] [] (.atom cmd) (budget unitCost n [] cmd) :=
+      .atom cmd (by simp [EnvBound])
+    have bounded : Flow.CostBound unitCost n [] [] program 20 := by
+      unfold program
+      exact .seq (atom _) (.seq (atom _) (.seq (atom _) (atom .skip)))
+    exact bounded.sound
+  · intro n hn
+    simp [growth]
+end {self.module}
+""", encoding="utf-8")
+        self.assertIn("VERIFIED:", self.cli("check", self.name))
+
     def test_recursive_complexity_uses_recurrence(self):
         self.require_lean()
         metadata, _ = self.make_input(

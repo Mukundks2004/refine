@@ -28,6 +28,7 @@ inductive Primitive where
   | wordConst | localRead | load | wordAdd | wordLt
   | wordSub | wordMul | wordDiv | wordRem | wordBit | wordShift | wordEq | logic
   | localWrite | store | branch | rangeCheck | rangeStep
+  | doubleConst | doubleAdd | doubleSub | doubleMul | doubleDiv | doubleCompare
 deriving Repr, DecidableEq
 
 inductive Index where
@@ -87,6 +88,15 @@ inductive ScalarOp where
   | lt | le | gt | ge | eq | ne
 deriving Repr
 
+inductive DoubleOp where
+  | add | sub | mul | div | lt | le | gt | ge | eq | ne
+deriving Repr
+
+inductive DoubleTarget where
+  | binary64
+  | integer : (width : Nat) → (signed marked : Bool) → DoubleTarget
+deriving Repr
+
 mutual
 
 inductive Scalar where
@@ -113,6 +123,14 @@ inductive Scalar where
   | memoryWrite : Pointer → Nat → Bool → Bool → Scalar → Scalar
   | memoryIncrement : Pointer → Nat → Bool → Bool → Bool → Bool → Scalar
   | memoryModify : Pointer → ScalarOp → Nat → Bool → Bool → Bool → Nat → Bool → Scalar → Scalar
+  | doubleConst : UInt64 → Scalar
+  | doubleNeg : Scalar → Scalar
+  | doubleTruth : Scalar → Scalar
+  | doubleBinary : DoubleOp → Scalar → Scalar → Scalar
+  | intToDouble : Scalar → Scalar
+  | doubleToInt : (width : Nat) → (signed : Bool) → Scalar → Scalar
+  | doubleMemoryWrite : Pointer → Scalar → Scalar
+  | doubleMemoryModify : Pointer → DoubleOp → DoubleTarget → (post : Bool) → Scalar → Scalar
   | pointerNonzero : Pointer → Scalar
   | pointerEqual : Pointer → Pointer → Scalar
   | pointerCompare : ScalarOp → Pointer → Pointer → Scalar

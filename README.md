@@ -134,6 +134,9 @@ arguments/returns are supported in the documented C17 dialect. Recursive
 calls get fresh frames and are not capped by a fixed depth in the model.
 Lean supplies recurrence-based cost rules; a checked bound does not by
 itself establish termination. External calls are not supported.
+`double` uses IEEE-754 binary64 rather than real numbers. Arithmetic,
+comparisons, and integer conversions work in expressions, including with
+`double` values stored in arrays and structs or passed through calls.
 Signed expressions are normalized as a whole before converting to the
 nonnegative DSL.
 Explicit operation events conservatively charge source work removed by

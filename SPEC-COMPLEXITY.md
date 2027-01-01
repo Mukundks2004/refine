@@ -456,6 +456,10 @@ not make a fixed-width C length unbounded.
   fixed model-wide depth limit. The recursive countdown workflow proves a
   linear bound by induction on its marked argument. Successful-execution
   bounds still do not establish termination. External calls remain unsupported.
+- Step 11 models `double` as IEEE-754 binary64, including arithmetic,
+  comparisons, default rounding, and integer conversions in the supported
+  dialect. Compiled C and Lean reference checks cover edge cases and
+  `double` values in arrays and structs.
 - The verified workflow now extends beyond the original bounded-loop
   milestone, but does not yet cover the full language described in
   Sections 1 and 3.

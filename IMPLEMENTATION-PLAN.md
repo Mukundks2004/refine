@@ -115,7 +115,11 @@ indirect recursion use fresh activation frames and have no fixed model-wide
 depth limit. A generated recursive complexity proof checks using a
 smaller-argument bound by induction.
 
-Steps 11-14 remain outstanding. The current workflow does not yet implement
+**Step 11 is complete for the supported C17 dialect.** The translator and
+Lean runner support binary64 arithmetic, comparison, conversions, and
+storage in scalars, arrays, and structs.
+
+Steps 12-14 remain outstanding. The current workflow does not yet implement
 the full requested C semantics.
 
 ### Decision: clean rewrite, not a salvage project
@@ -243,7 +247,7 @@ fixed-price promise.
 | 8 | Arrays, structs, pointers, typed memory, and marked array elements/fields (complete for supported slice) | Very hard | Medium-large | 1,400-3,200 | 6 |
 | 9 | Functions, call frames, function pointers, and marked parameters/returns (complete for supported dialect) | Hard | Medium-large | 800-1,800 | 7, 8 |
 | 10 | Recursion semantics and compositional cost-proof support (complete for supported dialect) | Very hard | Medium-large | 900-2,400 | 9 |
-| 11 | `double` execution semantics and conversions | Hard-very hard | Medium-large | 600-2,000 | 6, 8 |
+| 11 | `double` execution semantics and conversions (complete for supported dialect) | Hard-very hard | Medium-large | 600-2,000 | 6, 8 |
 | 12 | Project-provided `malloc` and allocation rules | Hard | Small-medium | 450-1,100 | 8, 9 |
 | 13 | General proof ergonomics and reusable bound rules | Hard | Medium-large | 600-1,600 | 7-12 |
 | 14 | Integrated regressions, fresh-example evaluation, and documentation | Medium-hard | Medium-large | 800-1,800 | 13; tests also accompany every earlier step |
@@ -645,7 +649,7 @@ countdown checks a linear bound through `refine check`, not a termination
 claim. The existing mutable-loop proof still passes through the same CLI
 without changes.
 
-### Step 11: `double`
+### Step 11: `double` (complete)
 
 Model binary64 operations and comparisons, conversions, and relevant
 NaN/infinity/signed-zero behavior. Do not replace C `double` silently with
@@ -661,6 +665,19 @@ still be modeled and tested.
 an array/struct example using `double`. If available facilities are
 insufficient, re-estimate before attempting a large floating-point library.
 The estimate assumes substantial reuse, not a newly verified IEEE library.
+
+**Delivered:** Reuses Lean's logical `Float.Model` for binary64, rather
+than real numbers or host floating-point arithmetic. Typed memory and calls
+preserve binary64 values. Integer conversions, rounding behavior, and
+operation costs are explicit. See `docs\CONVENTIONS.md` for the target
+and trust boundary.
+
+**Verified:** Compiled C and generated Lean agree on NaN, infinities,
+signed zero, subnormals, round-to-nearest ties-to-even, separate
+multiply/add rounding, and integer conversion edge cases. The array/struct
+fixture checks results bit-for-bit and exercises aliases, updates, and calls.
+`refine check` also verifies a constant bound for a generated binary64
+multiply/add update without evaluating the floating-point result.
 
 ### Step 12: allocation
 

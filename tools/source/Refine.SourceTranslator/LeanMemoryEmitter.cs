@@ -256,7 +256,7 @@ internal sealed partial class LeanEmitter
         }
         if (kind == "ConditionalOperator")
         {
-            var condition = ScalarExpression(children[0], scope);
+            var condition = ScalarTest(children[0], scope);
             return $".select ({condition.Text}) ({MemoryPointer(children[1], scope)}) " +
                 $"({MemoryPointer(children[2], scope)})";
         }
@@ -343,7 +343,11 @@ internal sealed partial class LeanEmitter
         var scalar = type.Scalar;
         var decrease = Text(node, "opcode") == "--";
         var post = node["isPostfix"]?.GetValue<bool>() == true;
-        return new($".memoryIncrement ({MemoryLValue(target, scope)}) {scalar.Width} " +
+        var address = MemoryLValue(target, scope);
+        if (scalar.Binary64)
+            return new($".doubleMemoryModify ({address}) .{(decrease ? "sub" : "add")} .binary64 " +
+                $"{BoolText(post)} ({DoubleConstant(1.0)})", scalar);
+        return new($".memoryIncrement ({address}) {scalar.Width} " +
             $"{BoolText(scalar.Signed)} {BoolText(scalar.Marked)} {BoolText(decrease)} {BoolText(post)}", scalar);
     }
 
@@ -357,8 +361,7 @@ internal sealed partial class LeanEmitter
         var address = MemoryLValue(target, scope);
         var rhs = scalar.Marked ? ScalarOperand(rhsNode, scope) : ScalarExpression(rhsNode, scope);
         if (compound is null)
-            return new($".memoryWrite ({address}) {scalar.Width} {BoolText(scalar.Signed)} " +
-                $"{BoolText(scalar.Marked)} ({rhs.Text})", scalar);
+            return new(MemoryScalarWrite(address, scalar, rhs), scalar);
         var operation = ScalarOperation(compound[..^1], node);
         var marked = scalar.Marked || rhs.Type.Marked;
         if (marked && operation is "bitAnd" or "bitOr" or "bitXor" or "shiftLeft" or "shiftRight")
@@ -368,9 +371,26 @@ internal sealed partial class LeanEmitter
         var compute = node["computeResultType"] as JsonObject;
         var computeType = ScalarTypeName(Text(compute, "desugaredQualType") is { Length: > 0 } canonical
             ? canonical : Text(compute, "qualType"), node);
+        if (computeType.Binary64)
+        {
+            var format = scalar.Binary64 ? ".binary64" :
+                $"(.integer {scalar.Width} {BoolText(scalar.Signed)} {BoolText(scalar.Marked)})";
+            return new($".doubleMemoryModify ({address}) .{operation} {format} false " +
+                $"({ScalarCast(DoubleType, rhs).Text})", scalar);
+        }
         return new($".memoryModify ({address}) .{operation} {scalar.Width} {BoolText(scalar.Signed)} " +
             $"{BoolText(scalar.Marked)} {BoolText(marked)} {computeType.Width} " +
             $"{BoolText(computeType.Signed)} ({rhs.Text})", scalar);
+    }
+
+    private static string MemoryScalarWrite(string address, ScalarType type, ScalarValue value)
+    {
+        if (type.Binary64)
+            return $".doubleMemoryWrite ({address}) ({ScalarCast(type, value).Text})";
+        if (value.Type.Binary64)
+            value = ScalarCast(type, value);
+        return $".memoryWrite ({address}) {type.Width} {BoolText(type.Signed)} " +
+            $"{BoolText(type.Marked)} ({value.Text})";
     }
 
     private string MemoryDeclare(JsonObject node, Scope scope)
@@ -416,8 +436,7 @@ internal sealed partial class LeanEmitter
             return $".pointerEval (.write ({address}) ({MemoryPointer(initial, scope)}))";
         }
         var value = type.Scalar.Marked ? ScalarOperand(initial, scope) : ScalarExpression(initial, scope);
-        return $".scalarEval (.memoryWrite ({address}) {type.Scalar.Width} {BoolText(type.Scalar.Signed)} " +
-            $"{BoolText(type.Scalar.Marked)} ({value.Text}))";
+        return $".scalarEval ({MemoryScalarWrite(address, type.Scalar, value)})";
     }
 
     private string MemoryZero(MemoryType type, string address, Scope scope)
@@ -425,8 +444,8 @@ internal sealed partial class LeanEmitter
         if (type.Kind is "pointer" or "functionPointer")
             return $".pointerEval (.write ({address}) .null)";
         if (type.Kind == "scalar")
-            return $".scalarEval (.memoryWrite ({address}) {type.Scalar.Width} " +
-                $"{BoolText(type.Scalar.Signed)} {BoolText(type.Scalar.Marked)} (.const 0))";
+            return $".scalarEval ({MemoryScalarWrite(address, type.Scalar, type.Scalar.Binary64
+                ? new(DoubleConstant(0.0), DoubleType) : new(".const 0", type.Scalar))})";
         var commands = MemoryOffsets(type).Select(offset =>
             MemoryZeroAt(type, address, offset, scope));
         return Sequence(commands);

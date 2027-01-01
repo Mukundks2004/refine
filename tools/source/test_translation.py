@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -13,7 +14,7 @@ import test_frontend as frontend
 
 ROOT = frontend.ROOT
 sys.path.insert(0, str(ROOT / "tools" / "feasibility"))
-from test_feasibility import NODE_CHECK, TARGET_FLAGS
+from test_feasibility import NODE_CHECK, STANDARD_AXIOMS, TARGET_FLAGS
 
 
 class TranslationTests(unittest.TestCase):
@@ -76,7 +77,7 @@ class TranslationTests(unittest.TestCase):
         audits = re.findall(r"depends on axioms: \[([^\]]*)\]", output)
         self.assertEqual(len(audits), 3, output)
         for audit in audits:
-            self.assertLessEqual(set(audit.split(", ")), {"propext", "Quot.sound"}, output)
+            self.assertLessEqual(set(audit.split(", ")), STANDARD_AXIOMS, output)
         cases = []
         for line in checked.stdout.splitlines():
             if line.startswith("GENERATED|"):
@@ -251,7 +252,7 @@ def emptyState : State := { mem := fun _ => 0, locals := fun _ => 0 }
             self.assertNotIn("sorryAx", checked.stdout + checked.stderr)
             audit = re.search(r"depends on axioms: \[([^\]]*)\]", checked.stdout)
             self.assertIsNotNone(audit, checked.stdout)
-            self.assertLessEqual(set(audit.group(1).split(", ")), {"propext", "Quot.sound"})
+            self.assertLessEqual(set(audit.group(1).split(", ")), STANDARD_AXIOMS)
             cases = []
             for line in checked.stdout.splitlines():
                 if line.startswith("SIGNED|"):
@@ -393,7 +394,7 @@ def scalarCases : IO Unit := do
             self.assertNotIn("sorryAx", output)
             audit = re.search(r"depends on axioms: \[([^\]]*)\]", output)
             self.assertIsNotNone(audit, output)
-            self.assertLessEqual(set(audit.group(1).split(", ")), {"propext", "Quot.sound"})
+            self.assertLessEqual(set(audit.group(1).split(", ")), STANDARD_AXIOMS)
             cases = []
             for line in checked.stdout.splitlines():
                 if line.startswith("SCALAR|"):
@@ -459,6 +460,126 @@ def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
                         "void sample(unsigned *values, refine_index n) {\n" + body + "\n}",
                     )
                     self.assertIn(str(source) + ":3:", self.emit(path, expected=1))
+
+    def check_binary64_fixture(self, source_text, cases, lean_checks, **metadata_changes):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        with tempfile.TemporaryDirectory(prefix="refine-binary64-") as directory:
+            metadata, source = self.make_input(
+                directory, "typedef long long refine_index;\n" + source_text,
+                **metadata_changes,
+            )
+            generated = self.emit(metadata)
+            self.assertIn("def program : Flow", generated)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+""" + lean_checks, encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.compare_c(cases, [source], directory)
+
+    def test_binary64_arithmetic_comparisons_and_conversions_match_c(self):
+        source = """void sample(unsigned *values, refine_index n) {
+  double z = values[0] == 0 ? -0.0 : +0.0;
+  double d = values[1];
+  double nan = d / d;
+  double tiny = 0x1p-1074;
+  double max = 0x1.fffffffffffffp+1023;
+  double inf = max + max;
+  values[0] = (z == 0.0) + 2u * !z + 4u * (1.0 / z < 0) + 8u * (_Bool)z;
+  values[1] = (nan != nan) + 2u * (nan == nan) + 4u * (nan < 0) + 8u * (nan <= 0)
+      + 16u * (nan > 0) + 32u * (nan >= 0) + 64u * (_Bool)nan;
+  if (nan) values[1] += 128u;
+  values[2] = (tiny > 0) + 2u * (tiny / 2 == 0) + 4u * (tiny + tiny == 0x1p-1073)
+      + 8u * (0x0.0000000000003p-1022 / 2 == 0x1p-1073);
+  values[3] = (max < inf) + 2u * (inf == 1.0 / d) + 4u * (-inf == -1.0 / d)
+      + 8u * (inf > -inf);
+  double a = 0x1.0000000000001p0, b = 0x1.ffffffffffffep-1;
+  values[4] = (a * b - 1.0 == 0) + 2u * (a > 1.0) + 4u * (b < 1.0);
+  values[5] = ((int)-3.9 == -3) + 2u * ((unsigned)-0.9 == 0)
+      + 4u * ((refine_index)-3.75 == -3);
+  values[6] = ((unsigned long long)0x1.fffffffffffffp63 == 18446744073709549568ULL)
+      + 2u * ((long long)-0x1p63 == (-9223372036854775807LL - 1))
+      + 4u * ((double)18446744073709551615ULL == 0x1p64)
+      + 8u * ((double)9007199254740993LL == 0x1p53);
+  values[7] = ((refine_index)(double)n == n) + 2u * (n + 0.5 > (double)n);
+  if (z && ++values[8]) values[8] += 4u;
+  if (nan || ++values[8]) values[8] += 8u;
+  while (z) values[8] += 16u;
+  int s = -5; s *= 1.5;
+  unsigned u = 7u; u -= 0.25;
+  _Bool truth = 1; truth *= 0.5;
+  values[9] = (s == -7) + 2u * (u == 6u) + 4u * truth;
+}
+"""
+        cases = [{"entry": "sample", "input": [sign] + [0] * 9,
+                  "output": [7 if sign == 0 else 3, 193, 15, 15, 7, 7, 15, 3, 8, 7]}
+                 for sign in (0, 1)]
+        checks = """
+def observeBinary64 (first n : Nat) :=
+  let s : State := { mem := fun i => if i = 0 then BitVec.ofNat 32 first else 0,
+                     locals := fun _ => 0 }
+  (Flow.execute unitCost n [] 512 program s).map
+    (fun r => (List.range 10).map (fun i => (r.state.mem i).toNat))
+""" + "\n".join(f"#guard observeBinary64 {c['input'][0]} 10 == some {c['output']}"
+                for c in cases) + """
+#guard (observeBinary64 0 (2 ^ 70)).map (fun out => out[7]!) == some 1
+"""
+        self.check_binary64_fixture(source, cases, checks)
+
+    def test_binary64_array_struct_and_calls_match_c_bit_for_bit(self):
+        source = """typedef double Real;
+struct Row { unsigned flag; Real values[3]; Real k; };
+Real half(Real x) { return x / 2; }
+void sample(Real *values, refine_index n) {
+  struct Row r = {7u, {values[0], values[1]}};
+  struct Row copy = r;
+  Real *q = copy.values;
+  refine_index i = 0;
+  values[0] = q[i++]++;
+  values[1] = ++q[i++];
+  *(q + 0) *= -2.0;
+  values[2] = q[0];
+  values[3] = copy.values[2] + (copy.flag == 7u ? half(values[3]) : 0.0);
+  values[4] = copy.k;
+  values[5] = values[5] ? half(q[1]) : -0.0;
+  values[6] = values[6] && half(q[0]);
+  values[7] = values[7] != 0 ? -values[7] : 1.0;
+}
+"""
+        def bits(values):
+            return [int.from_bytes(struct.pack("<d", v), "little") for v in values]
+
+        inputs = [bits([-0.0, 3.25, 1.0, 9.0, -7.0, -0.0, -0.0, float("inf")]),
+                  bits([2.0, -0.75, 1.0, 0.5, -7.0, 1.0, -1.0, 0.0])]
+        outputs = [bits([-0.0, 4.25, -2.0, 4.5, 0.0, -0.0, 0.0, -float("inf")]),
+                   bits([2.0, 0.25, -6.0, 0.25, 0.0, 0.125, 1.0, 1.0])]
+        cases = [{"entry": "sample", "binary64": True, "input": list(map(str, initial)),
+                  "output": list(map(str, expected))}
+                 for initial, expected in zip(inputs, outputs)]
+        checks = """
+def observeDoubleArray (initial : List UInt64) :=
+  let heap : Memory := { cells := fun a =>
+    if a.allocation = 0 then .binary64 (initial[a.offset.toNat / 8]?.getD 0)
+    else .uninitialized }
+  let s : State := { mem := fun _ => 0, locals := fun _ => 0, heap := heap, inputIsWord := false }
+  (Flow.execute unitCost initial.length [] 512 program s).map (fun r =>
+    (List.range initial.length).map (fun i =>
+      match r.state.readMemory (Address.input 0 (8 * (i : Int))) with
+      | .binary64 bits => some bits
+      | _ => none))
+""" + "\n".join(f"#guard observeDoubleArray {initial} == some [{', '.join(f'some {v}' for v in expected)}]"
+                for initial, expected in zip(inputs, outputs)) + "\n"
+        self.check_binary64_fixture(
+            source, cases, checks,
+            arrays={"values": {"element_type": "double", "access": "read_write",
+                               "length_parameter": "n"}},
+        )
 
     def test_typed_memory_aliases_structs_and_mutable_indices(self):
         lake = shutil.which("lake")

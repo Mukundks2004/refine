@@ -18,6 +18,7 @@ TARGET_FLAGS = [
     "-target", "wasm32-freestanding", "-std=c17", "-fsigned-char",
     "-fno-fast-math", "-ffp-contract=off",
 ]
+STANDARD_AXIOMS = {"propext", "Quot.sound", "Classical.choice"}
 
 ABI_CHECK = r"""
 #define LAYOUT(T, S, A) _Static_assert(sizeof(T) == S && _Alignof(T) == A, #T)
@@ -52,10 +53,12 @@ if (WebAssembly.Module.imports(module).length !== 0) {
 const cases = JSON.parse(fs.readFileSync(0, "utf8"));
 for (const test of cases) {
     const exports = new WebAssembly.Instance(module).exports;
-    const values = new Uint32Array(exports.memory.buffer, 16, test.input.length);
-    values.set(test.input);
+    const values = test.binary64
+        ? new BigUint64Array(exports.memory.buffer, 16, test.input.length)
+        : new Uint32Array(exports.memory.buffer, 16, test.input.length);
+    values.set(test.binary64 ? test.input.map(BigInt) : test.input);
     exports[test.entry](16, BigInt(test.input.length));
-    const actual = Array.from(values);
+    const actual = test.binary64 ? Array.from(values, String) : Array.from(values);
     if (JSON.stringify(actual) !== JSON.stringify(test.output)) {
         throw new Error(JSON.stringify({test, actual}));
     }
@@ -96,7 +99,7 @@ class FeasibilityTests(unittest.TestCase):
             report = re.search(r"depends on axioms: \[([^\]]*)\]", line)
             if report:
                 axioms = set(report[1].split(", ")) if report[1] else set()
-                self.assertLessEqual(axioms, {"propext", "Quot.sound"}, output)
+                self.assertLessEqual(axioms, STANDARD_AXIOMS, output)
             else:
                 self.assertIn("does not depend on any axioms", line)
         self.assertIn("Matched 254 reusable/reference executions including costs", output)

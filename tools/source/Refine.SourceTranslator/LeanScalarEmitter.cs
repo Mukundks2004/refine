@@ -1,10 +1,12 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 
 namespace Refine.SourceTranslator;
 
 internal sealed partial class LeanEmitter
 {
-    private readonly record struct ScalarType(int Width, bool Signed, bool Marked = false);
+    private readonly record struct ScalarType(int Width, bool Signed, bool Marked = false,
+        bool Binary64 = false);
     private sealed record ScalarValue(string Text, ScalarType Type);
     private sealed record ScalarVariable(string Target, string Read, ScalarType Type);
 
@@ -15,6 +17,7 @@ internal sealed partial class LeanEmitter
     private static readonly ScalarType MarkedType = new(0, true, true);
     private static readonly ScalarType WordType = new(32, false);
     private static readonly ScalarType IntType = new(32, true);
+    private static readonly ScalarType DoubleType = new(64, false, Binary64: true);
 
     private ScalarType ScalarTypeOf(JsonObject node)
     {
@@ -39,6 +42,7 @@ internal sealed partial class LeanEmitter
             "unsigned" or "unsigned int" or "unsigned long" or "unsigned long int" => WordType,
             "long long" or "long long int" or "signed long long" or "signed long long int" => new(64, true),
             "unsigned long long" or "unsigned long long int" => new(64, false),
+            "double" when memoryMode => DoubleType,
             _ => UnsupportedType(),
         };
 
@@ -51,8 +55,35 @@ internal sealed partial class LeanEmitter
 
     private static string BoolText(bool value) => value ? "true" : "false";
 
-    private static ScalarValue ScalarCast(ScalarType type, ScalarValue value) =>
-        new($".cast {type.Width} {BoolText(type.Signed)} ({value.Text})", type);
+    private static ScalarValue ScalarCast(ScalarType type, ScalarValue value)
+    {
+        if (type.Binary64)
+            return value.Type.Binary64 ? value : new($".intToDouble ({value.Text})", type);
+        if (value.Type.Binary64)
+            return new($".doubleToInt {type.Width} {BoolText(type.Signed)} ({value.Text})", type);
+        return new($".cast {type.Width} {BoolText(type.Signed)} ({value.Text})", type);
+    }
+
+    private static ScalarValue ScalarTruth(ScalarValue value) =>
+        value.Type.Binary64 ? new($".doubleTruth ({value.Text})", IntType) : value;
+
+    private ScalarValue ScalarTest(JsonObject node, Scope scope) =>
+        ScalarTruth(ScalarExpression(node, scope));
+
+    private static string DoubleConstant(double value) =>
+        $".doubleConst {BitConverter.DoubleToUInt64Bits(value).ToString(CultureInfo.InvariantCulture)}";
+
+    private ScalarValue DoubleLiteral(JsonObject node)
+    {
+        var type = ScalarTypeOf(node);
+        var text = Text(node, "value");
+        if (text == "+Inf")
+            return new(DoubleConstant(double.PositiveInfinity), type);
+        if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var value))
+            return new(DoubleConstant(value), type);
+        Fail(node, $"unsupported binary64 literal '{text}'");
+        return new("", default);
+    }
 
     private static string ScalarAccount(IEnumerable<string> events, string value)
     {
@@ -124,7 +155,7 @@ internal sealed partial class LeanEmitter
             case "IfStmt":
                 if (children.Length is not (2 or 3))
                     Fail(node, "unsupported conditional shape");
-                var test = ScalarExpression(children[0], scope);
+                var test = ScalarTest(children[0], scope);
                 var yes = Statement(children[1], scope);
                 var no = children.Length == 3 ? Statement(children[2], scope) : ".skip";
                 return $".scalarIf ({test.Text}) ({yes}) ({no})";
@@ -206,12 +237,13 @@ internal sealed partial class LeanEmitter
                 var implicitValue = ScalarExpression(children.Single(), scope);
                 if (Text(node, "castKind") is "LValueToRValue" or "NoOp")
                     return implicitValue;
-                if (implicitValue.Type.Marked)
+                var implicitType = ScalarTypeOf(node);
+                if (implicitValue.Type.Marked && !implicitType.Binary64)
                     return implicitValue with
                     {
                         Text = ScalarAccount(["conversion"], implicitValue.Text),
                     };
-                return ScalarCast(ScalarTypeOf(node), implicitValue);
+                return ScalarCast(implicitType, implicitValue);
             case "CStyleCastExpr":
                 if (Canonical(node) == "void")
                     return ScalarExpression(children.Single(), scope);
@@ -220,6 +252,8 @@ internal sealed partial class LeanEmitter
                     ? ScalarOperand(children.Single(), scope) : ScalarExpression(children.Single(), scope));
             case "IntegerLiteral":
                 return new($".const {Integer(node)}", ScalarTypeOf(node));
+            case "FloatingLiteral":
+                return DoubleLiteral(node);
             case "CharacterLiteral":
                 return ScalarCast(ScalarTypeOf(node), new($".const {Integer(node)}", IntType));
             case "DeclRefExpr":
@@ -244,7 +278,7 @@ internal sealed partial class LeanEmitter
                 var address = Address(node, scope);
                 return new(ScalarAccount(address.Events, $".word (.load ({address.Text}))"), WordType);
             case "ConditionalOperator":
-                var condition = ScalarExpression(children[0], scope);
+                var condition = ScalarTest(children[0], scope);
                 var yes = ScalarExpression(children[1], scope);
                 var no = ScalarExpression(children[2], scope);
                 if (yes.Type.Marked || no.Type.Marked)
@@ -294,7 +328,8 @@ internal sealed partial class LeanEmitter
                 if (opcode == ",")
                     return new($".sequence ({left.Text}) ({right.Text})", right.Type);
                 if (opcode is "&&" or "||")
-                    return new($".{(opcode == "&&" ? "and" : "or")} ({left.Text}) ({right.Text})", IntType);
+                    return new($".{(opcode == "&&" ? "and" : "or")} " +
+                        $"({ScalarTruth(left).Text}) ({ScalarTruth(right).Text})", IntType);
                 if (left.Type.Marked || right.Type.Marked)
                 {
                     left = ScalarOperand(children[0], scope);
@@ -314,8 +349,14 @@ internal sealed partial class LeanEmitter
         var conversions = 0;
         while (Kind(node) is "ParenExpr" or "ImplicitCastExpr")
         {
-            if (Kind(node) == "ImplicitCastExpr" && Text(node, "castKind") is not ("LValueToRValue" or "NoOp"))
-                conversions++;
+            if (Kind(node) == "ImplicitCastExpr")
+            {
+                var cast = Text(node, "castKind");
+                if (cast is "IntegralToFloating" or "FloatingToIntegral" or "FloatingToBoolean" or "FloatingCast")
+                    break;
+                if (cast is not ("LValueToRValue" or "NoOp"))
+                    conversions++;
+            }
             node = Kids(node).Single();
         }
         var value = ScalarExpression(node, scope);
@@ -343,9 +384,12 @@ internal sealed partial class LeanEmitter
         if (op == "+")
             return value with
             {
-                Text = ScalarAccount([value.Type.Marked ? "indexAdd" : "wordAdd"], value.Text),
+                Text = ScalarAccount([value.Type.Binary64 ? "doubleAdd" :
+                    value.Type.Marked ? "indexAdd" : "wordAdd"], value.Text),
             };
-        if (op == "!") return new($".not ({value.Text})", IntType);
+        if (op == "!") return new($".not ({ScalarTruth(value).Text})", IntType);
+        if (value.Type.Binary64 && op == "-")
+            return new($".doubleNeg ({value.Text})", DoubleType);
         if (op is "-" or "~")
         {
             var unary = op == "-" ? value.Type.Marked ? "indexNeg" : "neg" : "bitNot";
@@ -446,6 +490,15 @@ internal sealed partial class LeanEmitter
     {
         var marked = left.Type.Marked || right.Type.Marked;
         var comparison = operation is "lt" or "le" or "gt" or "ge" or "eq" or "ne";
+        if (left.Type.Binary64 || right.Type.Binary64)
+        {
+            if (!comparison && operation is not ("add" or "sub" or "mul" or "div"))
+                Fail(node, "unsupported binary64 operation");
+            left = ScalarCast(DoubleType, left);
+            right = ScalarCast(DoubleType, right);
+            return new($".doubleBinary .{operation} ({left.Text}) ({right.Text})",
+                comparison ? IntType : DoubleType);
+        }
         if (marked && operation is "bitAnd" or "bitOr" or "bitXor" or "shiftLeft" or "shiftRight")
             Fail(node, "bitwise operations on marked integers are not specified");
         var result = new ScalarValue($".{(marked ? "indexBinary" : "binary")} .{operation} " +

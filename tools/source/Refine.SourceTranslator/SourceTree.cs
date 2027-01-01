@@ -9,7 +9,7 @@ internal sealed class SourceTree
     [
         "TranslationUnitDecl", "TypedefDecl", "RecordDecl", "FieldDecl", "FunctionDecl", "ParmVarDecl", "VarDecl",
         "CompoundStmt", "DeclStmt", "ForStmt", "IfStmt", "NullStmt", "BinaryOperator",
-        "CompoundAssignOperator", "UnaryOperator", "IntegerLiteral", "CharacterLiteral", "DeclRefExpr",
+        "CompoundAssignOperator", "UnaryOperator", "IntegerLiteral", "FloatingLiteral", "CharacterLiteral", "DeclRefExpr",
         "ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ArraySubscriptExpr", "MemberExpr",
         "InitListExpr", "ImplicitValueInitExpr", "CallExpr",
         "ConditionalOperator", "WhileStmt", "DoStmt", "SwitchStmt", "CaseStmt",

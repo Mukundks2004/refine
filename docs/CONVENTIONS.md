@@ -73,9 +73,21 @@ rather than discard them.
 `double` uses round-to-nearest, ties-to-even, with separate multiply/add
 operations (no implicit contraction or fast-math reassociation). Dynamic
 rounding environments and floating-point exception observation are not part
-of this initial target contract. Numerical execution and conversions still
-need implementation and edge-case checks in Step 11; this is not a claim
-that `double` already works.
+of the target contract. The model preserves subnormals, infinities and
+signed zeros. NaN comparisons are unordered (`!=` is true); NaN is true in
+conditions. Neither NaN payloads nor signaling distinctions are observable
+in the supported dialect.
+
+Execution uses Lean's logical `Float.Model`, not native floating-point
+arithmetic on the Lean host. Translation uses Clang's rounded binary64
+literal values and parses its round-trip decimal spelling with .NET's
+invariant parser before emitting bits. Compiled Wasm provides the separate
+concrete reference. Integer-to-`double` conversions round to binary64,
+including conversion from unbounded marked integers. `double`-to-integer
+conversion truncates toward zero; a nonfinite source or an unrepresentable
+truncated result is outside the fixed-width C contract. In the abstract
+model a finite value can be truncated to a marked `Int` with no width limit.
+Conversion to `_Bool` instead tests nonzero, so both zeros are false.
 
 ## Abstract indices and memory are different
 
@@ -131,7 +143,7 @@ Each acceptance configuration is a UTF-8 `*.refine.json` file beside its C
 source. Paths are relative to the metadata file, not to the invoking shell.
 This explicit format describes one in-place array and a marked size
 parameter; it does not restrict the final requested C scope. The element
-type may be `u32`, `refine_index`, or `struct Name`.
+type may be `u32`, `refine_index`, `double`, or `struct Name`.
 
 ```json
 {
@@ -265,6 +277,15 @@ comma and conditional expressions, and scalar effects inside expressions.
 It preserves C sequencing and evaluates operands left-to-right where C
 leaves their order unspecified. Conditional and logical expressions
 evaluate only the selected operands; their static cost is conservative.
+
+Binary64 also supports decimal and hexadecimal literals, arithmetic `+ - * /`,
+comparisons, casts, assignments and updates, and use in conditions. It is
+available in locals, arrays, structs, and function arguments and returns.
+`float`, `long double`, floating-point library calls, and byte reinterpretation
+are not included. Costs use distinct binary64 arithmetic, comparison, and
+literal events; cost proofs can use these events without evaluating the
+floating-point result. In typed input heaps, use `.binary64 bits` cells at
+byte offsets `8 * i` for a `double` array.
 
 Marked locals use a separate Lean `Int` store. Their arithmetic and
 comparisons remain mathematical, including mixed integral operands;

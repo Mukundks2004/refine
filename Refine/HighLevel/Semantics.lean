@@ -88,6 +88,32 @@ def ScalarOp.eval (op : ScalarOp) (a b : Int) : Int :=
   | .eq => if a = b then 1 else 0
   | .ne => if a ≠ b then 1 else 0
 
+-- Scalar evaluation carries the raw binary64 bits in its existing Int result.
+private def decodeDouble (bits : Int) : Float.Model :=
+  Float.Model.ofBits (UInt64.ofNat bits.toNat)
+
+private def encodeDouble (value : Float.Model) : Int :=
+  Int.ofNat value.toBits.toNat
+
+def DoubleOp.eval (op : DoubleOp) (a b : Int) : Int :=
+  let left := decodeDouble a
+  let right := decodeDouble b
+  match op with
+  | .add => encodeDouble (left + right)
+  | .sub => encodeDouble (left - right)
+  | .mul => encodeDouble (left * right)
+  | .div => encodeDouble (left / right)
+  | .lt => if left < right then 1 else 0
+  | .le => if left ≤ right then 1 else 0
+  | .gt => if right < left then 1 else 0
+  | .ge => if right ≤ left then 1 else 0
+  | .eq => if left == right then 1 else 0
+  | .ne => if left == right then 0 else 1
+
+private def convertDouble (width : Nat) (signed : Bool) (bits : Int) : Int :=
+  if width = 1 then DoubleOp.ne.eval bits 0
+  else scalarCast width signed ((decodeDouble bits).unpack.toInt 0 0)
+
 def State.readMemory (state : State) (address : Address) : MemoryValue :=
   if address.allocation = 0 && state.inputIsWord then
     .integer 32 false (Int.ofNat (state.mem (address.offset.toNat / 4)).toNat)
@@ -130,6 +156,7 @@ theorem State.readLocal_writeLocal_other (state : State) (site other : Nat) (off
 
 def MemoryValue.scalar : MemoryValue → Int
   | .integer _ _ value | .index value => value
+  | .binary64 bits => Int.ofNat bits.toNat
   | _ => 0
 
 @[simp] theorem MemoryValue.scalar_index (value : Int) : (MemoryValue.index value).scalar = value := rfl
@@ -228,6 +255,42 @@ def Scalar.eval (n : Nat) (env : List Nat) : Scalar → State → State × Int
     let stored := if marked then MemoryValue.index converted
       else MemoryValue.integer width signed converted
     (target.2.elim rhs.1 (fun a => rhs.1.writeMemory a stored), converted)
+  | .doubleConst bits, s => (s, Int.ofNat bits.toNat)
+  | .doubleNeg a, s =>
+    let result := a.eval n env s
+    (result.1, encodeDouble (-decodeDouble result.2))
+  | .doubleTruth a, s =>
+    let result := a.eval n env s
+    (result.1, DoubleOp.ne.eval result.2 0)
+  | .doubleBinary op a b, s =>
+    let left := a.eval n env s
+    let right := b.eval n env left.1
+    (right.1, op.eval left.2 right.2)
+  | .intToDouble a, s =>
+    let result := a.eval n env s
+    (result.1, encodeDouble (Float.Model.ofInt result.2))
+  | .doubleToInt width signed a, s =>
+    let result := a.eval n env s
+    (result.1, convertDouble width signed result.2)
+  | .doubleMemoryWrite address value, s =>
+    let target := address.eval n env s
+    let result := value.eval n env target.1
+    let stored := MemoryValue.binary64 (UInt64.ofNat result.2.toNat)
+    (target.2.elim result.1 (fun a => result.1.writeMemory a stored), result.2)
+  | .doubleMemoryModify address op format post value, s =>
+    let target := address.eval n env s
+    let old := target.2.elim 0 (fun a => (target.1.readMemory a).scalar)
+    let rhs := value.eval n env target.1
+    let left := match format with
+      | .binary64 => old
+      | .integer .. => encodeDouble (Float.Model.ofInt old)
+    let computed := op.eval left rhs.2
+    let stored := match format with
+      | .binary64 => MemoryValue.binary64 (UInt64.ofNat computed.toNat)
+      | .integer width signed marked =>
+        if marked then .index (convertDouble 0 true computed)
+        else .integer width signed (convertDouble width signed computed)
+    (target.2.elim rhs.1 (fun a => rhs.1.writeMemory a stored), if post then old else stored.scalar)
   | .pointerNonzero pointer, s =>
     let result := pointer.eval n env s
     (result.1, if result.2.isSome then 1 else 0)
