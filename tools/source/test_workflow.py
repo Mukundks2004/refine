@@ -143,77 +143,35 @@ end {self.module}
 namespace {self.module}
 open Refine.HighLevel
 private def loopTest : Scalar := .indexBinary .gt (.index (.local 0)) (.account [.conversion] (.const 0))
-private def loopBody : Flow := .atom (.scalarEval (.increment (.index 0) 0 true true true))
-private def loopProgram : Flow := .loop false (some loopTest) loopBody (.atom .skip)
+private def loopBody : Cmd := .scalarEval (.increment (.index 0) 0 true true true)
+private def loopProgram : Flow := .loop false (some loopTest) (.atom loopBody) (.atom .skip)
 private theorem loop_bound (n : Nat) :
-    ∀ fuel state result, 0 ≤ state.indices 0 →
-      Flow.execute unitCost n [] fuel loopProgram state = some result →
-      result.cost ≤ (state.indices 0).toNat * 50 + 50 := by
-  have h := Flow.loop_cost_le unitCost n [] loopTest loopBody (.atom .skip)
-    (fun s => 0 ≤ s.indices 0) (fun s => (s.indices 0).toNat) 10 0
-    (by
-      intro fuel state result hinv ht hexec
-      cases fuel with
-      | zero => simp [Flow.execute] at hexec
-      | succ fuel =>
-        simp [loopBody, Flow.execute, run] at hexec
-        subst result
-        simp [Scalar.work, unitCost])
-    (by
-      intro fuel state iteration next hinv ht hi hs
-      cases fuel with
-      | zero => simp [Flow.execute] at hi
-      | succ fuel =>
-        simp [loopBody, Flow.execute, run] at hi hs
-        subst iteration
-        subst next
+    Flow.BoundFrom Flow.noFunctions unitCost n [] loopProgram
+      (fun s => s.indices 0 = (n : Int)) (50 * n + 50) := by
+  apply Flow.BoundFrom.weaken
+  · exact Flow.BoundFrom.while_atom (test := loopTest) (body := loopBody)
+      (inv := fun s => 0 ≤ s.indices 0) (rank := fun s => (s.indices 0).toNat) (limit := n)
+      (caps := []) (by simp [EnvBound])
+      (by intro s hs; simp [hs])
+      (by
+        intro s hs ht
         simp [loopTest, Scalar.eval, SignedIndex.eval, ScalarOp.eval] at ht
-        simp only [loopTest, Scalar.eval, SignedIndex.eval, ScalarTarget.write,
-          ScalarTarget.read, scalarCast]
-        simp_all
+        simp [loopTest, loopBody, run, Scalar.eval, SignedIndex.eval, ScalarOp.eval,
+          ScalarTarget.write, ScalarTarget.read, scalarCast]
         omega)
-  intro fuel state result hinv hexec
-  have cost := h fuel state result hinv (by simpa [loopProgram] using hexec)
-  simp [loopTest, Scalar.work, SignedIndex.work, eventWork, unitCost] at cost
-  omega
+  · simp [loopTest, loopBody, refine_cost]
+    omega
 theorem complexity : Flow.HasComplexity unitCost program growth := by
-  refine ⟨200, 1, ?_⟩
-  intro n hn fuel state result hexec
-  have h := Flow.seq_cost_le unitCost n [] (.atom (.setIndex 0 .size))
-    (.seq loopProgram (.atom .skip)) (fun _ => True) (fun s => s.indices 0 = (n : Int)) 2 (50*n+50)
-    (by
-      intro fuel state result _ he
-      cases fuel with
-      | zero => simp [Flow.execute] at he
-      | succ fuel =>
-        simp [Flow.execute, run] at he
-        subst result
-        simp [SignedIndex.work, SignedIndex.eval, unitCost])
-    (by
-      intro fuel state result hs he
-      have inner := Flow.seq_cost_le unitCost n [] loopProgram (.atom .skip)
-        (fun s => s.indices 0 = (n : Int)) (fun _ => True) (50*n+50) 0
-        (by
-          intro fuel state result hs he
-          have hp : 0 ≤ state.indices 0 := by omega
-          have cost := loop_bound n fuel state result hp he
-          simp [hs] at cost
-          constructor
-          · omega
-          · intro _; trivial)
-        (by
-          intro fuel state result _ he
-          cases fuel with
-          | zero => simp [Flow.execute] at he
-          | succ fuel =>
-            simp [Flow.execute, run] at he
-            subst result
-            simp)
-      simpa using inner fuel state result hs he)
-  have cost := h fuel state result trivial
-    (by simpa only [program, loopProgram, loopTest, loopBody] using hexec)
-  simp [growth] at *
-  omega
+  apply Flow.complexity_of_boundFrom (fun n => 2 + (50 * n + 50)) 102 1
+  · intro n
+    have h := Flow.BoundFrom.atom_then (.setIndex 0 .size) (.seq loopProgram (.atom .skip))
+      (caps := []) (pre := fun _ => True) (by simp [EnvBound])
+      (by intro s _; simp [run, SignedIndex.eval])
+      (Flow.BoundFrom.seq (loop_bound n) (.atom .skip (caps := []) (by simp [EnvBound])))
+    simpa [program, loopProgram, loopBody, loopTest, refine_cost] using h
+  · intro n hn
+    simp [growth]
+    omega
 end {self.module}
 """, encoding="utf-8")
         output = self.cli("check", self.name)
@@ -349,17 +307,9 @@ end {self.module}
 namespace {self.module}
 open Refine.HighLevel
 theorem complexity : Flow.HasComplexity unitCost program growth := by
-  apply Flow.complexity_of_budget unitCost program growth (fun _ => 20) 20 1
-  · intro n
-    have atom (cmd : Cmd) :
-        Flow.CostBound unitCost n [] [] (.atom cmd) (budget unitCost n [] cmd) :=
-      .atom cmd (by simp [EnvBound])
-    have bounded : Flow.CostBound unitCost n [] [] program 20 := by
-      unfold program
-      exact .seq (atom _) (.seq (atom _) (.seq (atom _) (atom .skip)))
-    exact bounded.sound
-  · intro n hn
-    simp [growth]
+  apply Flow.complexity_of_staticBudget (fun _ => 20) 20 1
+  · intro n; rfl
+  · intro n hn; simp [growth]
 end {self.module}
 """, encoding="utf-8")
         self.assertIn("VERIFIED:", self.cli("check", self.name))
@@ -381,19 +331,9 @@ end {self.module}
 namespace {self.module}
 open Refine.HighLevel
 theorem complexity : Flow.HasComplexity unitCost program growth := by
-  apply Flow.complexity_of_budget unitCost program growth (fun _ => 22) 22 1
-  · intro n
-    have atom (cmd : Cmd) :
-        Flow.CostBound unitCost n [] [] (.atom cmd) (budget unitCost n [] cmd) :=
-      .atom cmd (by simp [EnvBound])
-    have bounded : Flow.CostBound unitCost n [] [] program 22 := by
-      unfold program
-      exact .seq (atom _) (.seq (atom _) (.seq
-        (.seq (.seq (atom _) (.seq (atom _) (atom .skip))) (atom .skip))
-        (.seq (.seq (atom _) (atom .skip)) (atom .skip))))
-    exact bounded.sound
-  · intro n hn
-    simp [growth]
+  apply Flow.complexity_of_staticBudget (fun _ => 22) 22 1
+  · intro n; rfl
+  · intro n hn; simp [growth]
 end {self.module}
 """, encoding="utf-8")
         self.assertIn("VERIFIED:", self.cli("check", self.name))

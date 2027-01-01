@@ -5,12 +5,13 @@ proof-friendly Lean DSL for running-time analysis under a RAM cost model.
 The user supplies a proposed complexity bound and completes one Lean
 complexity theorem.
 
-**Current status: Step 7 complete for its supported scope.** The typed C
+**Current status: Step 13 complete.** The typed C
 frontend generates Lean DSL programs for the three acceptance algorithms.
 Completed Lean proofs establish O(n^2) for the generated bubble sort and
 O(n) for generated prefix sum and increment-all, for arbitrary input sizes.
 The `generate`/`check` commands manage readable generated files and a
-protected, user-owned proof. Broader C semantics remain later work.
+protected, user-owned proof. Step 14 covers final integration and acceptance
+for the supported C dialect.
 
 ## Try bubble sort yourself
 
@@ -54,8 +55,7 @@ $env:REFINE_ZIG = 'C:\path\to\zig.exe'
 These are checks using installed tools, not installation commands. Missing
 tools cause integration tests to skip; a skipped test is not a verified
 baseline. The experiment itself needs only Lean's `Std` library. Mathlib
-remains pinned and available for later work; its installed cache is not
-removed or reinstalled by the reset.
+is pinned and available for the optional asymptotics bridge.
 
 `lake build Refine` checks the reusable DSL/proof library. The root no longer
 imports the experiment, algorithm examples, or their test entry points.
@@ -64,7 +64,12 @@ imports the experiment, algorithm examples, or their test entry points.
 
 `import Refine` (or `import Refine.HighLevel`) exposes `Refine.HighLevel`:
 syntax/state, executable semantics, cost policy, conservative budgets, and
-proved execution-cost/complexity rules. It imports only `Std`, not Mathlib.
+proved execution-cost/complexity rules. It does not import Mathlib.
+Use `simp [refine_cost]` to simplify modeled costs and
+`Flow.complexity_of_staticBudget` for straight-line code and simple
+conditionals. For loops or calls needing custom bounds, see the
+[proof rules](docs/GETTING-STARTED.md#reusable-proof-rules).
+Import `Refine.HighLevel.BigO` explicitly for the Mathlib `IsBigO` bridge.
 
 `Refine\HighLevel\Examples.lean` contains manually encoded library clients.
 Bubble sort's O(n^2) and prefix sum's O(n) proofs still take 7 and 4 lines
@@ -120,8 +125,8 @@ python -B -m unittest discover -s tools\source -p "test_translation.py" -v
 The lower-level `--emit-lean` interface writes the complete generated module to stdout only after
 successful translation. It does not create or overwrite proof files.
 Checked-in `Refine\Generated` modules are actual translator outputs;
-`Refine\Proofs` contains separately maintained, completed 7/4/4-line proof
-bodies against those definitions. No generated program is hand-repaired.
+`Refine\Proofs` contains separately maintained, completed proofs against
+those definitions. No generated program is hand-repaired.
 The proposed growth changes the theorem's claim, not the program.
 
 The current lowering supports scalar expressions, checked canonical ranges,

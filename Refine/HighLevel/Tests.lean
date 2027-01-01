@@ -1,5 +1,5 @@
 import Refine.HighLevel.Examples
-import Refine.HighLevel.Flow
+import Refine.HighLevel
 import Refine.Experiments.Feasibility
 
 namespace Refine.HighLevel.Tests
@@ -211,6 +211,27 @@ private def checkAllocation : Bool :=
 
 #guard checkAllocation
 
+example (state : State) (bytes : Nat) (site : Nat) (offset : Int) :
+    let (reserved, address) := state.allocate bytes
+    ((reserved.writeMemory address (.index 7)).deallocate (some address)).readMemory
+      (Address.local site offset) = state.readMemory (Address.local site offset) := by
+  have distinct : (Address.local site offset).allocation ≠ (state.allocate bytes).2.allocation := by
+    simp [State.allocate, Address.allocated, Address.local]
+    omega
+  dsimp only
+  rw [State.deallocate_read_other _ _ _ distinct,
+    State.readMemory_writeMemory_other _ _ _ _ (fun eq => distinct (congrArg Address.allocation eq))
+      (by simp [State.allocate, Address.allocated]),
+    State.allocate_read_other _ _ _ distinct]
+
+example (n : Nat) :
+    Flow.BoundFrom Flow.noFunctions unitCost n []
+      (.linked (fun _ => some (.atom (.setIndex 1 .size))) 4
+        (.invoke 0 (.setIndex 0 .size) (.setIndex 2 .size))) (fun _ => True) 7 := by
+  apply Flow.linked_cost_le
+  exact Flow.BoundFrom.invoke (caps := []) rfl (by simp [EnvBound])
+    (.atom (.setIndex 1 .size) (caps := []) (by simp [EnvBound]))
+
 def checkReference : IO Unit := do
   let programs :=
     [("bubble_sort", bubbleSort, Refine.Feasibility.bubbleSort),
@@ -237,6 +258,8 @@ def checkReference : IO Unit := do
 #print axioms Flow.invoke_cost_le
 #print axioms Flow.recurrence_cost_le
 #print axioms Flow.CostBound.sound
+#print axioms Flow.CostBound.of_staticBudget
+#print axioms Flow.BoundFrom.while_atom
 #print axioms Flow.atom_complexity_iff
 #print axioms Flow.execute_more
 #print axioms Flow.execute_deterministic

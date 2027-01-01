@@ -465,6 +465,11 @@ not make a fixed-width C length unbounded.
   uninitialized blocks, explicit byte sizes, and disjoint identities.
   The model assumes valid requests succeed; it does not verify absence
   of leaks or other invalid memory behavior.
+- Step 13 supplies certified static cost summaries and reusable rules
+  for composing bounds, reasoning about loops and calls, and preserving
+  memory facts. An optional import connects the natural-cost bounds
+  to Mathlib's `IsBigO`. The three freshly generated elementary proofs
+  pass the workflow's transitive axiom audit.
 - The verified workflow now extends beyond the original bounded-loop
   milestone, but does not yet cover the full language described in
   Sections 1 and 3.

@@ -65,6 +65,44 @@ with a warning; it is not a substitute for this check.
 The completed reference solution remains separately in
 `Refine\Proofs\BubbleSort.lean`; you do not need to look at it to try.
 
+### Reusable proof rules
+
+- For a `Cmd` program such as bubble sort, use `complexity_of_budget`
+  and `simp [program, growth, refine_cost]` to expose the cost expression.
+  Prove the remaining arithmetic for your algorithm; for example, bubble
+  sort uses `n ≤ n * n` when `n ≥ 1`. `refine_cost` is an opt-in simp set
+  for cost definitions, not a tactic that proves asymptotic claims.
+- For a `Flow` built from atomic commands, sequences, branches, and
+  nonrecursive inline calls, `Flow.staticBudget` computes a conservative
+  bound without evaluating the program. `Flow.complexity_of_staticBudget`
+  needs a proof of that computed summary and a growth inequality. Try
+  `rfl` for a concrete summary, or `simp [program, refine_cost]` for a
+  symbolic one. If it returns `none`, supply an explicit bound for the
+  unsupported control flow instead.
+- For explicit bounds, `Flow.complexity_of_boundFrom` combines a
+  `Flow.BoundFrom` summary with the growth inequality.
+  `Flow.BoundFrom.atom_then` establishes the next command's precondition
+  from an atomic command's resulting state. `Flow.BoundFrom.while_atom`
+  handles a pre-tested loop with an atomic body and no separate step:
+  give an initial rank cap, an invariant, and a decreasing rank per
+  iteration. Use `Flow.loop_control_cost_le_withFunctions` when the body
+  can break or continue. `Flow.BoundFrom.invoke` reuses a table callee's
+  unconditional bound and accounts for argument and result transfer;
+  `Flow.invoke_cost_le` accepts a callee precondition.
+- `State.readMemory_writeMemory_other`, `State.allocate_read_other`,
+  and `State.deallocate_read_other` express which reads are preserved.
+  For the legacy u32 input bridge, different byte offsets must also select
+  different word indices when both addresses belong to that input.
+
+To use Mathlib, add `import Refine.HighLevel.BigO` to your proof file.
+`nat_bound_iff_isBigO` relates an eventual natural-number cost comparison
+to `Asymptotics.IsBigO Filter.atTop` after casting to the reals.
+`hasComplexity_iff_isBigO_summary` and its `Flow` counterpart relate the
+program claim to one summary function that eventually bounds **every**
+execution's cost at a given size (every successful execution for `Flow`).
+The bridge neither assumes a worst-case execution exists nor proves
+termination. Ordinary generated files and proofs need no Mathlib import.
+
 ## Change C and regenerate
 
 Rerun the same `generate` command. Generated definitions and their snapshot
@@ -97,11 +135,10 @@ frontend without restore or dependency rebuilds. `--zig PATH` overrides
 `REFINE_ZIG` and PATH for generation. The original JSON inspection and
 `--emit-lean` stdout interfaces remain available through the same launcher.
 
-This is not the full planned C dialect. Fixed-width scalar expressions,
-marked locals, and an initial general-control path are supported; mutable
-array indices, calls, structs, recursion, floating point, and allocation
-remain incomplete. General-flow complexity proofs bound terminating runs,
-but do not prove termination. See
+This is not the full C17 language. The supported dialect includes mutable
+loops and array indices, structs, internal calls, recursion, binary64,
+and project-provided `malloc` and `free`. General-flow complexity proofs
+bound terminating runs, but do not prove termination. See
 `CONVENTIONS.md` for precise current boundaries and the well-behaved-C
 assumption; the workflow does not prove memory safety or functional
 correctness.

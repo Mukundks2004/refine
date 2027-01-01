@@ -123,8 +123,13 @@ storage in scalars, arrays, and structs.
 `malloc` and `free` reserve and release fresh blocks at unit cost, with
 sizes and lifetimes tracked separately from user data.
 
-Steps 13-14 remain outstanding. The current workflow does not yet implement
-the full requested C semantics.
+**Step 13 is complete.** The proof library supplies cost simplification,
+certified static summaries, and reusable loop, call, and memory rules.
+Gate C passes for the three elementary C examples. Mathlib's `IsBigO` is
+available through an opt-in bridge.
+
+Step 14 remains outstanding: final cross-stage verification, fresh
+examples, and acceptance of the supported dialect.
 
 ### Decision: clean rewrite, not a salvage project
 
@@ -253,7 +258,7 @@ fixed-price promise.
 | 10 | Recursion semantics and compositional cost-proof support (complete for supported dialect) | Very hard | Medium-large | 900-2,400 | 9 |
 | 11 | `double` execution semantics and conversions (complete for supported dialect) | Hard-very hard | Medium-large | 600-2,000 | 6, 8 |
 | 12 | Project-provided `malloc`, `free`, and allocation rules (complete for supported dialect) | Hard | Small-medium | 450-1,100 | 8, 9 |
-| 13 | General proof ergonomics and reusable bound rules | Hard | Medium-large | 600-1,600 | 7-12 |
+| 13 | General proof ergonomics and reusable bound rules (complete) | Hard | Medium-large | 600-1,600 | 7-12 |
 | 14 | Integrated regressions, fresh-example evaluation, and documentation | Medium-hard | Medium-large | 800-1,800 | 13; tests also accompany every earlier step |
 
 ### Summary
@@ -709,25 +714,25 @@ storage, zero-size reservations, and sizes beyond the target width.
 `malloc`/`free` program regardless of the requested byte count, including
 argument work. It also rejects a stale allocation-header snapshot.
 
-### Step 13: make the broader proofs usable
+### Step 13: make the broader proofs usable (complete)
 
-Supply simplification lemmas, cost summaries, composition rules, memory
-preservation facts, and concise loop/call proof rules. Add helper automation
-where it removes repeated mechanical work; do not build a universal AI
-complexity prover.
+**Delivered:** `simp [refine_cost]` normalizes modeled costs, and a proved
+static summary handles atomic commands, sequences, branches, and inline
+calls without unfolding the evaluator. `Flow.BoundFrom` rules compose
+preconditions, bound pre-tested atomic loops from a decreasing rank, and
+reuse table-callee bounds. Memory preservation lemmas cover writes,
+reservation, and release. Algorithm-specific invariants and growth
+inequalities remain in the user proof.
 
-Keep semantic proofs in the library and the algorithm's remaining
-mathematics in its user-facing theorem or explicit helper lemmas. Audit
-transitive axioms so an unproved library theorem cannot make a demonstration
-look complete.
+The optional `Refine.HighLevel.BigO` import proves equivalence with
+Mathlib's `IsBigO` via a uniform eventual cost summary, for both `Cmd`
+and `Flow`. The core and ordinary generated proofs do not import Mathlib.
+See `docs\GETTING-STARTED.md` for usage.
 
-Keep basic complexity statements usable without a large Mathlib import.
-Provide a bridge to Mathlib's `IsBigO` for the nonnegative natural-cost
-definition, rather than assuming notation alone establishes equivalence.
-
-**Gate C:** rerun the elementary proof benchmark on generated code after
-the general semantics and memory changes. Successful execution alone is
-not enough.
+**Gate C passed:** Freshly generated bubble sort, prefix sum, and
+increment-all all passed `refine check`, including transitive axiom
+audits. Checks also passed for the shorter mutable countdown, binary64,
+and allocation proofs, and the core's 254 reference comparisons.
 
 ### Step 14: integration and first-version acceptance
 
