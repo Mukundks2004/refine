@@ -34,7 +34,7 @@ internal sealed partial class LeanEmitter
             "unsigned char" => new(8, false),
             "short" or "short int" or "signed short" or "signed short int" => new(16, true),
             "unsigned short" or "unsigned short int" => new(16, false),
-            "int" or "signed" or "signed int" or "long" or "long int"
+            "int" or "signed" or "signed int" or "long" or "long int" or "__ptrdiff_t"
                 or "signed long" or "signed long int" => IntType,
             "unsigned" or "unsigned int" or "unsigned long" or "unsigned long int" => WordType,
             "long long" or "long long int" or "signed long long" or "signed long long int" => new(64, true),
@@ -99,6 +99,8 @@ internal sealed partial class LeanEmitter
 
     private string ScalarStatement(JsonObject node, Scope scope)
     {
+        if (memoryMode)
+            return MemoryStatement(node, scope);
         var children = Kids(node);
         switch (Kind(node))
         {
@@ -133,6 +135,11 @@ internal sealed partial class LeanEmitter
                 return ScalarArrayWrite(node, children[0], children[1], scope, Text(node, "opcode"));
             case "UnaryOperator" when Text(node, "opcode") is "++" or "--" &&
                 Kind(Bare(children[0])) == "ArraySubscriptExpr":
+                if (flowMode && NeedsDynamicArray(children[0], scope))
+                {
+                    var increment = ScalarArrayIncrement(node, children[0], scope);
+                    return $".scalarEval ({increment.Text})";
+                }
                 var address = Address(Bare(children[0]), scope);
                 var op = Text(node, "opcode") == "++" ? "add" : "sub";
                 return Account(address.Events, $".scalarStore ({address.Text}) " +
@@ -157,6 +164,11 @@ internal sealed partial class LeanEmitter
     private string ScalarArrayWrite(JsonObject node, JsonObject target, JsonObject rhsNode,
         Scope scope, string? compound)
     {
+        if (flowMode && NeedsDynamicArray(target, scope))
+        {
+            var value = ScalarArrayAssignment(node, target, rhsNode, scope, compound);
+            return $".scalarEval ({value.Text})";
+        }
         var address = Address(Bare(target), scope);
         var rhs = ScalarExpression(rhsNode, scope);
         if (compound is not null)
@@ -179,6 +191,8 @@ internal sealed partial class LeanEmitter
 
     private ScalarValue ScalarExpression(JsonObject node, Scope scope)
     {
+        if (memoryMode && MemoryIsPointer(node))
+            return new($".pointerNonzero ({MemoryPointer(node, scope)})", IntType);
         var children = Kids(node);
         switch (Kind(node))
         {
@@ -206,6 +220,8 @@ internal sealed partial class LeanEmitter
             case "CharacterLiteral":
                 return ScalarCast(ScalarTypeOf(node), new($".const {Integer(node)}", IntType));
             case "DeclRefExpr":
+                if (memoryMode)
+                    return MemoryScalarRead(node, scope);
                 var id = Reference(node);
                 if (id == sizeId && !flowMode)
                     return new(".index .size", MarkedType);
@@ -217,6 +233,11 @@ internal sealed partial class LeanEmitter
                 Fail(node, "scalar expression requires a declared scalar local");
                 return new("", default);
             case "ArraySubscriptExpr":
+            case "MemberExpr" when memoryMode:
+                if (memoryMode)
+                    return MemoryScalarRead(node, scope);
+                if (flowMode && NeedsDynamicArray(node, scope))
+                    return new($".memoryRead ({ScalarArrayPointer(node, scope)})", WordType);
                 var address = Address(node, scope);
                 return new(ScalarAccount(address.Events, $".word (.load ({address.Text}))"), WordType);
             case "ConditionalOperator":
@@ -234,8 +255,32 @@ internal sealed partial class LeanEmitter
                 return ScalarCompound(node, scope);
             case "BinaryOperator":
                 var opcode = Text(node, "opcode");
+                if (memoryMode && (opcode is "==" or "!=") &&
+                    (MemoryIsPointer(children[0]) || MemoryIsPointer(children[1])))
+                {
+                    var comparison = $".pointerEqual ({MemoryPointer(children[0], scope)}) " +
+                        $"({MemoryPointer(children[1], scope)})";
+                    return new(opcode == "==" ? comparison : $".not ({comparison})", IntType);
+                }
+                if (memoryMode && (opcode is "<" or "<=" or ">" or ">=") &&
+                    MemoryIsPointer(children[0]) && MemoryIsPointer(children[1]))
+                    return new($".pointerCompare .{ScalarOperation(opcode, node)} " +
+                        $"({MemoryPointer(children[0], scope)}) ({MemoryPointer(children[1], scope)})", IntType);
+                if (memoryMode && opcode == "-" && MemoryIsPointer(children[0]) &&
+                    MemoryIsPointer(children[1]))
+                {
+                    var type = MemoryTypeOf(children[0]);
+                    var stride = MemoryTypeName(type.Element, node).Size;
+                    return ScalarCast(ScalarTypeOf(node), new(
+                        $".pointerDifference ({MemoryPointer(children[0], scope)}) " +
+                        $"({MemoryPointer(children[1], scope)}) {stride}", ScalarTypeOf(node)));
+                }
                 if (opcode == "=")
                 {
+                    if (memoryMode)
+                        return MemoryScalarAssignment(node, children[0], children[1], scope, null);
+                    if (flowMode && Kind(Bare(children[0])) == "ArraySubscriptExpr")
+                        return ScalarArrayAssignment(node, children[0], children[1], scope, null);
                     var target = ScalarTarget(children[0], scope);
                     var rhs = ScalarCast(target.Type, target.Type.Marked
                         ? ScalarOperand(children[1], scope) : ScalarExpression(children[1], scope));
@@ -278,8 +323,14 @@ internal sealed partial class LeanEmitter
     {
         var child = Kids(node).Single();
         var op = Text(node, "opcode");
+        if (memoryMode && op == "*")
+            return MemoryScalarRead(node, scope);
         if (op is "++" or "--")
         {
+            if (memoryMode)
+                return MemoryScalarIncrement(node, child, scope);
+            if (flowMode && Kind(Bare(child)) == "ArraySubscriptExpr")
+                return ScalarArrayIncrement(node, child, scope);
             var target = ScalarTarget(child, scope);
             var postfix = node["isPostfix"]?.GetValue<bool>() == true;
             return new($".increment ({target.Target}) {target.Type.Width} {BoolText(target.Type.Signed)} " +
@@ -308,6 +359,10 @@ internal sealed partial class LeanEmitter
     private ScalarValue ScalarCompound(JsonObject node, Scope scope)
     {
         var children = Kids(node);
+        if (memoryMode)
+            return MemoryScalarAssignment(node, children[0], children[1], scope, Text(node, "opcode"));
+        if (flowMode && Kind(Bare(children[0])) == "ArraySubscriptExpr")
+            return ScalarArrayAssignment(node, children[0], children[1], scope, Text(node, "opcode"));
         var target = ScalarTarget(children[0], scope);
         var right = ScalarExpression(children[1], scope);
         var opcode = Text(node, "opcode");
@@ -326,6 +381,61 @@ internal sealed partial class LeanEmitter
         var result = ScalarBinary(node, operation, left, right, computeType);
         var converted = ScalarCast(target.Type, result);
         return new($".assign ({target.Target}) ({converted.Text})", target.Type);
+    }
+
+    private string ScalarArrayPointer(JsonObject node, Scope scope)
+    {
+        node = Bare(node);
+        var children = Kids(node);
+        if (Kind(node) != "ArraySubscriptExpr" || children.Length != 2 ||
+            Reference(children[0]) != arrayId)
+            Fail(node, "array access must use the configured array directly (no pointer aliases)");
+        var index = ScalarOperand(children[1], scope);
+        return $".advance (.address (Address.mk 0 0)) ({index.Text}) 4";
+    }
+
+    private bool NeedsDynamicArray(JsonObject node, Scope scope)
+    {
+        try
+        {
+            Address(Bare(node), scope);
+            return false;
+        }
+        catch (FrontendException)
+        {
+            return true;
+        }
+    }
+
+    private ScalarValue ScalarArrayIncrement(JsonObject node, JsonObject target, Scope scope)
+    {
+        var address = ScalarArrayPointer(target, scope);
+        var decrease = Text(node, "opcode") == "--";
+        var post = node["isPostfix"]?.GetValue<bool>() == true;
+        return new($".memoryIncrement ({address}) 32 false false {BoolText(decrease)} {BoolText(post)}",
+            WordType);
+    }
+
+    private ScalarValue ScalarArrayAssignment(JsonObject node, JsonObject target, JsonObject rhsNode,
+        Scope scope, string? compound)
+    {
+        var address = ScalarArrayPointer(target, scope);
+        var rhs = ScalarExpression(rhsNode, scope);
+        if (compound is null)
+            return new($".memoryWrite ({address}) 32 false false ({rhs.Text})", WordType);
+        var operation = ScalarOperation(compound[..^1], node);
+        var compute = node["computeResultType"] as JsonObject;
+        var computeType = ScalarTypeName(Text(compute, "desugaredQualType") is { Length: > 0 } canonical
+            ? canonical : Text(compute, "qualType"), node);
+        if (rhs.Type.Marked)
+        {
+            if (operation is "bitAnd" or "bitOr" or "bitXor" or "shiftLeft" or "shiftRight")
+                Fail(node, "bitwise operations on marked integers are not specified");
+            rhs = ScalarOperand(rhsNode, scope);
+        }
+        return new($".memoryModify ({address}) .{operation} 32 false false " +
+            $"{BoolText(rhs.Type.Marked)} {computeType.Width} {BoolText(computeType.Signed)} ({rhs.Text})",
+            WordType);
     }
 
     private ScalarValue ScalarBinary(JsonObject node, string operation, ScalarValue left,

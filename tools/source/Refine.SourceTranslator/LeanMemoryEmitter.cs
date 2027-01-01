@@ -1,0 +1,425 @@
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Refine.SourceTranslator;
+
+internal sealed partial class LeanEmitter
+{
+    private sealed record MemoryType(string Kind, string Name, int Size, int Alignment,
+        ScalarType Scalar = default, string Element = "", int Count = 0);
+    private sealed record MemoryObject(string Address, MemoryType Type);
+    private sealed record MemoryField(int Offset, MemoryType Type);
+    private sealed record MemoryRecord(int Size, int Alignment, List<(int Offset, MemoryType Type)> Fields);
+
+    private readonly Dictionary<string, MemoryObject> memoryObjects = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, JsonObject> memoryRecords = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MemoryRecord> memoryLayouts = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, MemoryField> memoryFields = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Underlying, bool Marked)> memoryTypedefs = new(StringComparer.Ordinal);
+    private bool memoryMode;
+    private int memoryAllocation;
+    private string memorySizeName = "";
+    private bool memorySizeShadowed;
+
+    private static string MemoryAddress(int allocation) =>
+        $".address (Address.local {allocation - 1} 0)";
+
+    private string EmitMemoryFlow(JsonObject ast, JsonObject body)
+    {
+        memorySizeName = Text(Walk(ast).Single(node => Text(node, "id") == sizeId), "name");
+        memorySizeShadowed = Walk(body).Any(node =>
+            Kind(node) == "VarDecl" && Text(node, "name") == memorySizeName);
+        foreach (var node in Walk(ast))
+        {
+            if (Kind(node) == "RecordDecl" && Text(node, "name").Length > 0 &&
+                node["completeDefinition"]?.GetValue<bool>() == true)
+            {
+                if (!memoryRecords.TryAdd("struct " + Text(node, "name"), node))
+                    Fail(node, "shadowed struct names are not yet supported in memory lowering");
+            }
+            if (Kind(node) == "TypedefDecl")
+            {
+                var name = Text(node, "name");
+                var marked = name == "refine_index" ||
+                    node["type"]?["isIndexTypedef"]?.GetValue<bool>() == true;
+                if (!memoryTypedefs.TryAdd(name, (Canonical(node), marked)))
+                    Fail(node, "shadowed typedef names are not yet supported in memory lowering");
+            }
+        }
+        var size = new MemoryObject(MemoryAddress(++memoryAllocation),
+            new("scalar", "refine_index", 8, 8, MarkedType));
+        var array = new MemoryObject(MemoryAddress(++memoryAllocation),
+            MemoryTypeOf(Walk(ast).Single(node => Text(node, "id") == arrayId)));
+        memoryObjects.Add(sizeId, size);
+        memoryObjects.Add(arrayId, array);
+        var bodyText = FlowStatement(body, new([], [Affine.Variable(sizeId)]));
+        return $".seq (.atom (.scalarEval (.memoryWrite ({size.Address}) 0 true true (.index .size)))) " +
+            $"(.seq (.atom (.pointerEval (.write ({array.Address}) (.address (Address.mk 0 0))))) ({bodyText}))";
+    }
+
+    private MemoryType MemoryTypeOf(JsonObject node)
+    {
+        if (node["type"]?["isIndexTypedef"]?.GetValue<bool>() == true)
+            return new("scalar", "refine_index", 8, 8, MarkedType);
+        return MemoryTypeName(Text(node["type"] as JsonObject, "qualType"), node);
+    }
+
+    private MemoryType MemoryTypeName(string name, JsonObject node)
+    {
+        name = string.Join(" ", name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(part => part is not ("const" or "restrict")));
+        var arrayPointer = Regex.Match(name, @"^(.*?)\(\s*\*\s*\)((?:\[[0-9]+\])+)$");
+        if (arrayPointer.Success)
+            return new("pointer", name, 4, 4,
+                Element: arrayPointer.Groups[1].Value.TrimEnd() + arrayPointer.Groups[2].Value);
+        var array = Regex.Match(name, @"^([^\[\]]+)\[([0-9]+)\]((?:\[[0-9]+\])*)$");
+        if (array.Success)
+        {
+            var element = MemoryTypeName(array.Groups[1].Value + array.Groups[3].Value, node);
+            if (!int.TryParse(array.Groups[2].Value, out var count) || element.Size <= 0 ||
+                count > int.MaxValue / element.Size)
+                Fail(node, "array layout exceeds the supported static layout size");
+            return new("array", name, count * element.Size, element.Alignment,
+                Element: element.Name, Count: count);
+        }
+        var variableArray = Regex.Match(name, @"^(.*)\[([A-Za-z_][A-Za-z_0-9]*)\]$");
+        if (variableArray.Success && variableArray.Groups[2].Value == memorySizeName && !memorySizeShadowed)
+        {
+            var element = MemoryTypeName(variableArray.Groups[1].Value, node);
+            if (element.Kind == "array")
+                Fail(node, "multidimensional variable-length arrays are not supported");
+            return new("array", name, 0, element.Alignment, Element: element.Name, Count: -1);
+        }
+        if (name.EndsWith(']'))
+            Fail(node, "variable-length array bounds are not available in the typed compiler JSON");
+        if (name.EndsWith('*'))
+            return new("pointer", name, 4, 4, Element: name[..^1].TrimEnd());
+        if (memoryTypedefs.TryGetValue(name, out var alias))
+        {
+            if (alias.Marked)
+                return new("scalar", name, 8, 8, MarkedType);
+            if (alias.Underlying != name)
+                return MemoryTypeName(alias.Underlying, node);
+        }
+        if (name.StartsWith("struct ", StringComparison.Ordinal))
+        {
+            var record = MemoryLayout(name, node);
+            return new("struct", name, record.Size, record.Alignment);
+        }
+        var scalar = ScalarTypeName(name, node);
+        var size = scalar.Width == 1 ? 1 : scalar.Width / 8;
+        return new("scalar", name, size, size, scalar);
+    }
+
+    private MemoryRecord MemoryLayout(string name, JsonObject site)
+    {
+        if (memoryLayouts.TryGetValue(name, out var cached))
+            return cached;
+        if (!memoryRecords.TryGetValue(name, out var record))
+            Fail(site, $"struct layout for '{name}' is unavailable");
+        var offset = 0;
+        var alignment = 1;
+        var fields = new List<(int Offset, MemoryType Type)>();
+        foreach (var field in Kids(record).Where(child => Kind(child) == "FieldDecl"))
+        {
+            if (Text(field, "name").Length == 0)
+                Fail(field, "anonymous struct fields are not supported");
+            var type = MemoryTypeOf(field);
+            offset = checked((offset + type.Alignment - 1) / type.Alignment * type.Alignment);
+            memoryFields.Add(Text(field, "id"), new(offset, type));
+            fields.Add((offset, type));
+            offset = checked(offset + type.Size);
+            alignment = Math.Max(alignment, type.Alignment);
+        }
+        if (fields.Count == 0)
+            Fail(record, "empty structs are not supported");
+        var result = new MemoryRecord(checked((offset + alignment - 1) / alignment * alignment),
+            alignment, fields);
+        memoryLayouts.Add(name, result);
+        return result;
+    }
+
+    private IEnumerable<int> MemoryOffsets(MemoryType type, int origin = 0)
+    {
+        if (type.Kind == "struct")
+        {
+            foreach (var (offset, field) in memoryLayouts[type.Name].Fields)
+                foreach (var item in MemoryOffsets(field, checked(origin + offset)))
+                    yield return item;
+        }
+        else if (type.Kind == "array")
+        {
+            var element = MemoryTypeName(type.Element, report);
+            for (var i = 0; i < type.Count; i++)
+                foreach (var item in MemoryOffsets(element, checked(origin + i * element.Size)))
+                    yield return item;
+        }
+        else yield return origin;
+    }
+
+    private static string MemoryOffset(string address, int offset) => offset == 0 ? address
+        : $".advance ({address}) (.const {offset}) 1";
+
+    private string MemoryLValue(JsonObject node, Scope scope)
+    {
+        node = Bare(node);
+        var children = Kids(node);
+        switch (Kind(node))
+        {
+            case "DeclRefExpr":
+                if (memoryObjects.TryGetValue(Reference(node), out var variable))
+                    return variable.Address;
+                Fail(node, "memory reference requires a declared local or input");
+                break;
+            case "ArraySubscriptExpr":
+                var element = MemoryTypeOf(node);
+                var pointerFirst = MemoryIsPointer(children[0]);
+                var pointer = MemoryPointer(children[pointerFirst ? 0 : 1], scope);
+                var index = ScalarOperand(children[pointerFirst ? 1 : 0], scope);
+                return $".advance ({pointer}) ({index.Text}) {element.Size}";
+            case "MemberExpr":
+                var owner = node["isArrow"]?.GetValue<bool>() == true
+                    ? MemoryPointer(children.Single(), scope) : MemoryLValue(children.Single(), scope);
+                var ownerType = MemoryTypeOf(children.Single());
+                if (ownerType.Kind == "pointer")
+                    ownerType = MemoryTypeName(ownerType.Element, node);
+                _ = MemoryLayout(ownerType.Name, node);
+                if (!memoryFields.TryGetValue(Text(node, "referencedMemberDecl"), out var field))
+                    Fail(node, "struct field layout is unavailable");
+                return MemoryOffset(owner, field.Offset);
+            case "UnaryOperator" when Text(node, "opcode") == "*":
+                return MemoryPointer(children.Single(), scope);
+        }
+        Fail(node, "unsupported memory lvalue");
+        return "";
+    }
+
+    private string MemoryPointer(JsonObject node, Scope scope)
+    {
+        var children = Kids(node);
+        var kind = Kind(node);
+        if (kind == "ParenExpr")
+            return MemoryPointer(children.Single(), scope);
+        if (kind == "ImplicitCastExpr")
+        {
+            return Text(node, "castKind") switch
+            {
+                "ArrayToPointerDecay" => MemoryLValue(children.Single(), scope),
+                "NullToPointer" => ".null",
+                "LValueToRValue" => $".read ({MemoryLValue(children.Single(), scope)})",
+                "NoOp" => MemoryPointer(children.Single(), scope),
+                _ => UnsupportedPointer(node),
+            };
+        }
+        if (kind == "CStyleCastExpr")
+        {
+            if (Text(node, "castKind") == "NullToPointer")
+                return ".null";
+            if (MemoryTypeOf(node).Name != MemoryTypeOf(children.Single()).Name)
+                Fail(node, "cross-type pointer casts are not supported");
+            return MemoryPointer(children.Single(), scope);
+        }
+        if (kind == "ConditionalOperator")
+        {
+            var condition = ScalarExpression(children[0], scope);
+            return $".select ({condition.Text}) ({MemoryPointer(children[1], scope)}) " +
+                $"({MemoryPointer(children[2], scope)})";
+        }
+        if (kind is "DeclRefExpr" or "ArraySubscriptExpr" or "MemberExpr" ||
+            kind == "UnaryOperator" && Text(node, "opcode") == "*")
+            return $".read ({MemoryLValue(node, scope)})";
+        if (kind == "UnaryOperator")
+        {
+            var op = Text(node, "opcode");
+            if (op == "&")
+                return MemoryLValue(children.Single(), scope);
+            if (op is "++" or "--")
+            {
+                var type = MemoryTypeOf(node);
+                var stride = MemoryTypeName(type.Element, node).Size * (op == "--" ? -1 : 1);
+                return $".increment ({MemoryLValue(children.Single(), scope)}) ({stride}) " +
+                    BoolText(node["isPostfix"]?.GetValue<bool>() == true);
+            }
+        }
+        if (kind == "CompoundAssignOperator" && (Text(node, "opcode") is "+=" or "-="))
+        {
+            var type = MemoryTypeOf(children[0]);
+            var stride = MemoryTypeName(type.Element, node).Size *
+                (Text(node, "opcode") == "-=" ? -1 : 1);
+            var offset = ScalarOperand(children[1], scope);
+            return $".modify ({MemoryLValue(children[0], scope)}) ({offset.Text}) ({stride})";
+        }
+        if (kind == "BinaryOperator")
+        {
+            var op = Text(node, "opcode");
+            if (op == ",")
+            {
+                var left = MemoryIsPointer(children[0])
+                    ? $".afterPointer ({MemoryPointer(children[0], scope)})"
+                    : $".afterScalar ({ScalarExpression(children[0], scope).Text})";
+                return $"{left} ({MemoryPointer(children[1], scope)})";
+            }
+            if (op == "=")
+                return $".write ({MemoryLValue(children[0], scope)}) ({MemoryPointer(children[1], scope)})";
+            if (op is "+" or "-")
+            {
+                var pointerFirst = MemoryTypeOf(children[0]).Kind == "pointer";
+                if (!pointerFirst && op == "-")
+                    Fail(node, "unsupported pointer subtraction");
+                var pointerNode = children[pointerFirst ? 0 : 1];
+                var offsetNode = children[pointerFirst ? 1 : 0];
+                var type = MemoryTypeOf(pointerNode);
+                var stride = MemoryTypeName(type.Element, pointerNode).Size * (op == "-" ? -1 : 1);
+                var value = ScalarOperand(offsetNode, scope);
+                return $".advance ({MemoryPointer(pointerNode, scope)}) ({value.Text}) ({stride})";
+            }
+        }
+        return UnsupportedPointer(node);
+    }
+
+    private string UnsupportedPointer(JsonObject node)
+    {
+        Fail(node, $"unsupported pointer expression '{Kind(node)}' ({Text(node, "castKind")})");
+        return "";
+    }
+
+    private bool MemoryIsPointer(JsonObject node) =>
+        MemoryTypeOf(node).Kind == "pointer";
+
+    private ScalarValue MemoryScalarRead(JsonObject node, Scope scope)
+    {
+        var type = MemoryTypeOf(node);
+        if (type.Kind != "scalar")
+            Fail(node, "a scalar expression cannot read an aggregate");
+        return new($".memoryRead ({MemoryLValue(node, scope)})", type.Scalar);
+    }
+
+    private ScalarValue MemoryScalarIncrement(JsonObject node, JsonObject target, Scope scope)
+    {
+        var type = MemoryTypeOf(target);
+        if (type.Kind != "scalar")
+            Fail(target, "increment requires a scalar memory location");
+        var scalar = type.Scalar;
+        var decrease = Text(node, "opcode") == "--";
+        var post = node["isPostfix"]?.GetValue<bool>() == true;
+        return new($".memoryIncrement ({MemoryLValue(target, scope)}) {scalar.Width} " +
+            $"{BoolText(scalar.Signed)} {BoolText(scalar.Marked)} {BoolText(decrease)} {BoolText(post)}", scalar);
+    }
+
+    private ScalarValue MemoryScalarAssignment(JsonObject node, JsonObject target, JsonObject rhsNode,
+        Scope scope, string? compound)
+    {
+        var type = MemoryTypeOf(target);
+        if (type.Kind != "scalar")
+            Fail(target, "assignment requires a scalar memory location");
+        var scalar = type.Scalar;
+        var address = MemoryLValue(target, scope);
+        var rhs = scalar.Marked ? ScalarOperand(rhsNode, scope) : ScalarExpression(rhsNode, scope);
+        if (compound is null)
+            return new($".memoryWrite ({address}) {scalar.Width} {BoolText(scalar.Signed)} " +
+                $"{BoolText(scalar.Marked)} ({rhs.Text})", scalar);
+        var operation = ScalarOperation(compound[..^1], node);
+        var marked = scalar.Marked || rhs.Type.Marked;
+        if (marked && operation is "bitAnd" or "bitOr" or "bitXor" or "shiftLeft" or "shiftRight")
+            Fail(node, "bitwise operations on marked integers are not specified");
+        if (marked)
+            rhs = ScalarOperand(rhsNode, scope);
+        var compute = node["computeResultType"] as JsonObject;
+        var computeType = ScalarTypeName(Text(compute, "desugaredQualType") is { Length: > 0 } canonical
+            ? canonical : Text(compute, "qualType"), node);
+        return new($".memoryModify ({address}) .{operation} {scalar.Width} {BoolText(scalar.Signed)} " +
+            $"{BoolText(scalar.Marked)} {BoolText(marked)} {computeType.Width} " +
+            $"{BoolText(computeType.Signed)} ({rhs.Text})", scalar);
+    }
+
+    private string MemoryDeclare(JsonObject node, Scope scope)
+    {
+        var type = MemoryTypeOf(node);
+        var address = MemoryAddress(++memoryAllocation);
+        memoryObjects.Add(Text(node, "id"), new(address, type));
+        var initial = Kids(node);
+        if (initial.Length == 0)
+            return type.Count < 0
+                ? $".seq (.scalarEval (.memoryRead ({memoryObjects[sizeId].Address}))) " +
+                    "(.account [.localWrite] .skip)"
+                : ".account [.localWrite] .skip";
+        return MemoryInitialize(node, type, address, initial.Single(), scope);
+    }
+
+    private string MemoryInitialize(JsonObject site, MemoryType type, string address,
+        JsonObject initial, Scope scope)
+    {
+        if (type.Kind is "array" or "struct")
+        {
+            if (Kind(initial) != "InitListExpr")
+                return type.Kind == "struct"
+                    ? MemoryCopy(type, address, MemoryLValue(initial, scope))
+                    : throw new FrontendException($"{source}: array initializer must be a list");
+            var items = Kids(initial);
+            var fields = type.Kind == "struct" ? memoryLayouts[type.Name].Fields :
+                Enumerable.Range(0, type.Count).Select(i =>
+                {
+                    var element = MemoryTypeName(type.Element, site);
+                    return (checked(i * element.Size), element);
+                }).ToList();
+            return Sequence(fields.Select((field, i) => i < items.Length
+                ? MemoryInitialize(site, field.Item2, MemoryOffset(address, field.Item1), items[i], scope)
+                : MemoryZero(field.Item2, MemoryOffset(address, field.Item1), scope)));
+        }
+        if (Kind(initial) == "ImplicitValueInitExpr")
+            return MemoryZero(type, address, scope);
+        if (type.Kind == "pointer")
+            return $".pointerEval (.write ({address}) ({MemoryPointer(initial, scope)}))";
+        var value = type.Scalar.Marked ? ScalarOperand(initial, scope) : ScalarExpression(initial, scope);
+        return $".scalarEval (.memoryWrite ({address}) {type.Scalar.Width} {BoolText(type.Scalar.Signed)} " +
+            $"{BoolText(type.Scalar.Marked)} ({value.Text}))";
+    }
+
+    private string MemoryZero(MemoryType type, string address, Scope scope)
+    {
+        if (type.Kind == "pointer")
+            return $".pointerEval (.write ({address}) .null)";
+        if (type.Kind == "scalar")
+            return $".scalarEval (.memoryWrite ({address}) {type.Scalar.Width} " +
+                $"{BoolText(type.Scalar.Signed)} {BoolText(type.Scalar.Marked)} (.const 0))";
+        var commands = MemoryOffsets(type).Select(offset =>
+            MemoryZeroAt(type, address, offset, scope));
+        return Sequence(commands);
+    }
+
+    private string MemoryZeroAt(MemoryType type, string address, int offset, Scope scope)
+    {
+        if (type.Kind == "struct")
+        {
+            var field = memoryLayouts[type.Name].Fields.Last(f => f.Offset <= offset);
+            return MemoryZeroAt(field.Type, MemoryOffset(address, field.Offset), offset - field.Offset, scope);
+        }
+        if (type.Kind == "array")
+        {
+            var element = MemoryTypeName(type.Element, report);
+            var index = offset / element.Size;
+            return MemoryZeroAt(element, MemoryOffset(address, index * element.Size),
+                offset % element.Size, scope);
+        }
+        return MemoryZero(type, address, scope);
+    }
+
+    private string MemoryCopy(MemoryType type, string destination, string source) =>
+        $".memoryCopy ({destination}) ({source}) [{string.Join(", ", MemoryOffsets(type))}]";
+
+    private string MemoryStatement(JsonObject node, Scope scope)
+    {
+        var children = Kids(node);
+        if (Kind(node) is "NullStmt" or "TypedefDecl")
+            return ".skip";
+        if (Kind(node) == "VarDecl")
+            return MemoryDeclare(node, scope);
+        if (Kind(node) == "BinaryOperator" && Text(node, "opcode") == "=" &&
+            MemoryTypeOf(node).Kind == "struct")
+            return MemoryCopy(MemoryTypeOf(node), MemoryLValue(children[0], scope),
+                MemoryLValue(children[1], scope));
+        if (MemoryIsPointer(node))
+            return $".pointerEval ({MemoryPointer(node, scope)})";
+        return $".scalarEval ({ScalarExpression(node, scope).Text})";
+    }
+}

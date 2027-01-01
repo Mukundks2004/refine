@@ -42,6 +42,23 @@ def loadPriced : CostModel where
 
 def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
 
+def memoryExample : Cmd :=
+  .seq (.scalarEval (.memoryWrite (.address ⟨1, 0⟩) 0 true true (.const (-7))))
+    (.seq (.pointerEval (.write (.address ⟨1, 8⟩) (.address ⟨0, 0⟩)))
+      (.seq (.memoryCopy (.address ⟨2, 0⟩) (.address ⟨1, 0⟩) [0, 8])
+        (.scalarEval (.memoryWrite (.read (.address ⟨2, 8⟩)) 32 false false
+          (.memoryRead (.address ⟨2, 0⟩))))))
+
+#guard ((run unitCost 0 [] memoryExample zeroState).1.heap.read ⟨2, 0⟩) ==
+  .index (-7)
+#guard ((run unitCost 0 [] memoryExample zeroState).1.heap.read ⟨2, 8⟩) ==
+  .pointer (some ⟨0, 0⟩)
+#guard ((run unitCost 0 [] memoryExample zeroState).1.mem 0).toNat == 4294967289
+#guard ((Scalar.memoryRead (.address ⟨3, 0⟩)).eval 0 []
+  (zeroState.writeMemory ⟨3, 0⟩ (.index (2 ^ 100)))).2 == 2 ^ 100
+#guard (run unitCost 0 [] memoryExample zeroState).2 ==
+  budget unitCost 0 [] memoryExample
+
 #guard (Flow.execute unitCost 0 [] 0 (.atom .skip) zeroState).isNone
 #guard (Flow.execute unitCost 0 [] 20
   (.loop false none (.atom .skip) (.atom .skip)) zeroState).isNone

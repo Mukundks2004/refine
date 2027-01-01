@@ -27,7 +27,14 @@ internal sealed partial class LeanEmitter(JsonObject report)
         var entry = Walk(ast).Single(n => Text(n, "id") == Text(report, "entryId"));
         var body = Kids(entry).Single(n => Kind(n) == "CompoundStmt");
         string command;
-        try
+        if (input.Arrays.Single().Value.ElementType != "u32")
+        {
+            scalarMode = true;
+            flowMode = true;
+            memoryMode = true;
+            command = EmitMemoryFlow(ast, body);
+        }
+        else try
         {
             command = Statement(body, new([], [Affine.Variable(sizeId)]));
         }
@@ -50,14 +57,36 @@ internal sealed partial class LeanEmitter(JsonObject report)
                 sizeMutated = Walk(body).Any(IsSizeMutation);
                 indexSlots.Add(sizeId, 0);
                 scalarVariables.Add(sizeId, new(".index 0", ".index (.local 0)", MarkedType));
-                command = $".seq (.atom (.setIndex 0 .size)) ({FlowStatement(body, new([], [Affine.Variable(sizeId)]))})";
+                try
+                {
+                    command = $".seq (.atom (.setIndex 0 .size)) ({FlowStatement(body, new([], [Affine.Variable(sizeId)]))})";
+                }
+                catch (FrontendException)
+                {
+                    slots.Clear();
+                    indexSlots.Clear();
+                    scalarVariables.Clear();
+                    scalarSlotCount = 0;
+                    switchLabels = null;
+                    nextLabel = 0;
+                    memoryMode = true;
+                    command = EmitMemoryFlow(ast, body);
+                }
             }
         }
         if (targetNamespace is not null)
             command = LeanLayout.Format(command);
         var ns = targetNamespace ?? $"Refine.Generated.F_{input.Entry}";
         var mode = targetNamespace is null ? "--emit-lean" : "generate";
-        var interfaceDefinitions = targetNamespace is null ? "" : flowMode ? """
+        var typedInput = input.Arrays.Single().Value.ElementType != "u32";
+        var interfaceDefinitions = targetNamespace is null ? "" : typedInput ? """
+            def initialState (heap : Memory) : State :=
+              { mem := fun _ => 0, locals := fun _ => 0, heap := heap, inputIsWord := false }
+
+            def executeInput (fuel n : Nat) (heap : Memory) : Option Flow.Result :=
+              Flow.execute unitCost n [] fuel program (initialState heap)
+
+            """ + "\n" : flowMode ? """
             def initialState (values : List (BitVec 32)) : State :=
               { mem := fun i => values[i]?.getD 0, locals := fun _ => 0 }
 

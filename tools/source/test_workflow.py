@@ -238,6 +238,60 @@ end {self.module}
                 )
                 self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
 
+    def test_marked_memory_complexity_workflow(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, "typedef long long refine_index;\n"
+            "void sample(unsigned *values, refine_index n) {\n"
+            " refine_index a[1] = {4}; values[0] = (unsigned)a[0];\n}\n",
+        )
+        self.generate(metadata)
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+theorem complexity : Flow.HasComplexity unitCost program growth := by
+  refine ⟨100, 1, ?_⟩
+  intro n hn fuel state result he
+  rcases fuel with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | fuel <;>
+    simp_all [program, Flow.execute, Flow.Result.addCost, run, Scalar.work,
+      Pointer.work, SignedIndex.work, unitCost, growth]
+  all_goals subst result
+  all_goals simp [eventWork, unitCost]
+  all_goals omega
+end {self.module}
+""", encoding="utf-8")
+        output = self.cli("check", self.name)
+        self.assertIn("VERIFIED:", output)
+        self.assertIn("termination is not established", output)
+
+    def test_marked_input_memory_workflow(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, "typedef long long refine_index;\n"
+            "void sample(refine_index *values, refine_index n) { values[0] += 3; }\n",
+            arrays={"values": {"length_parameter": "n", "element_type": "refine_index",
+                               "access": "read_write"}},
+        )
+        self.generate(metadata)
+        generated = self.generated.read_text(encoding="utf-8")
+        self.assertIn("initialState (heap : Memory)", generated)
+        self.assertIn("inputIsWord := false", generated)
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+theorem complexity : Flow.HasComplexity unitCost program growth := by
+  refine ⟨100, 1, ?_⟩
+  intro n hn fuel state result he
+  rcases fuel with _ | _ | _ | _ | _ | _ | _ | _ | _ | _ | fuel <;>
+    simp_all [program, Flow.execute, Flow.Result.addCost, run, Scalar.work,
+      Pointer.work, SignedIndex.work, unitCost, growth]
+  all_goals subst result
+  all_goals simp [eventWork, unitCost]
+  all_goals omega
+end {self.module}
+""", encoding="utf-8")
+        self.assertIn("VERIFIED:", self.cli("check", self.name))
+
     def test_proof_preservation_and_failed_generation(self):
         metadata, source = self.sample()
         self.generate(metadata)
@@ -249,7 +303,7 @@ end {self.module}
         self.assertEqual(self.proof.stat().st_mtime_ns, timestamp)
         snapshots = {path: path.read_bytes() for path in
                      [self.generated, self.proof, self.manifest]}
-        source.write_text(source.read_text().replace("values[i]++", "values[i++]++"), encoding="utf-8")
+        source.write_text(source.read_text().replace("values[i]++", "((unsigned *)1)[i]++"), encoding="utf-8")
         self.assertIn("error:", self.generate(metadata, expected=1))
         for path, contents in snapshots.items():
             self.assertEqual(path.read_bytes(), contents)

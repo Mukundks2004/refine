@@ -43,9 +43,11 @@ internal sealed class InputDescription
             CheckIdentifier(name, "array parameter");
             if (array is null || name == input.SizeParameter ||
                 array.LengthParameter != input.SizeParameter ||
-                array.ElementType != "u32" || array.Access != "read_write")
+                !(array.ElementType is "u32" or "refine_index" ||
+                  Regex.IsMatch(array.ElementType ?? "", @"\Astruct [A-Za-z_][A-Za-z_0-9]*\z")) ||
+                array.Access != "read_write")
                 throw new FrontendException(
-                    "array must be a distinct read_write u32 parameter with length_parameter = size_parameter");
+                    "array must be read_write u32, refine_index, or a named struct, with length_parameter = size_parameter");
         }
         if (input.Complexity is not { Kind: "worst_case_upper", Growth: { Kind: "power", Exponent: >= 0 } })
             throw new FrontendException("complexity must be a worst_case_upper power with nonnegative exponent");

@@ -1,4 +1,4 @@
-import Std
+import Refine.HighLevel.Memory
 
 /-!
 The initial bounded-loop DSL. Indices are naturals, subtraction is truncated,
@@ -12,6 +12,8 @@ structure State where
   locals : Nat → BitVec 32
   indices : Nat → Int := fun _ => 0
   scalars : Nat → Int := fun _ => 0
+  heap : Memory := {}
+  inputIsWord : Bool := true
 
 inductive Primitive where
   | indexConst | indexRead | indexAdd | indexSub | indexLt | conversion
@@ -78,6 +80,8 @@ inductive ScalarOp where
   | lt | le | gt | ge | eq | ne
 deriving Repr
 
+mutual
+
 inductive Scalar where
   | const : Int → Scalar
   | word : Word → Scalar
@@ -98,7 +102,30 @@ inductive Scalar where
   | account : List Primitive → Scalar → Scalar
   | assign : ScalarTarget → Scalar → Scalar
   | increment : ScalarTarget → Nat → Bool → Bool → Bool → Scalar
+  | memoryRead : Pointer → Scalar
+  | memoryWrite : Pointer → Nat → Bool → Bool → Scalar → Scalar
+  | memoryIncrement : Pointer → Nat → Bool → Bool → Bool → Bool → Scalar
+  | memoryModify : Pointer → ScalarOp → Nat → Bool → Bool → Bool → Nat → Bool → Scalar → Scalar
+  | pointerNonzero : Pointer → Scalar
+  | pointerEqual : Pointer → Pointer → Scalar
+  | pointerCompare : ScalarOp → Pointer → Pointer → Scalar
+  | pointerDifference : Pointer → Pointer → Int → Scalar
 deriving Repr
+
+inductive Pointer where
+  | null : Pointer
+  | address : Address → Pointer
+  | read : Pointer → Pointer
+  | write : Pointer → Pointer → Pointer
+  | advance : Pointer → Scalar → Int → Pointer
+  | increment : Pointer → Int → Bool → Pointer
+  | modify : Pointer → Scalar → Int → Pointer
+  | select : Scalar → Pointer → Pointer → Pointer
+  | afterScalar : Scalar → Pointer → Pointer
+  | afterPointer : Pointer → Pointer → Pointer
+deriving Repr
+
+end
 
 inductive Cmd where
   | skip : Cmd
@@ -112,6 +139,8 @@ inductive Cmd where
   | scalarEval : Scalar → Cmd
   | scalarStore : Index → Scalar → Cmd
   | scalarIf : Scalar → Cmd → Cmd → Cmd
+  | memoryCopy : Pointer → Pointer → List Int → Cmd
+  | pointerEval : Pointer → Cmd
 deriving Repr
 
 end Refine.HighLevel

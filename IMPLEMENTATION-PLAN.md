@@ -513,8 +513,9 @@ are proved. A generated mutable loop has an admission-free complexity proof,
 and concrete mutable-loop and nested-label executions agree with C. The
 original bounded examples retain their short proofs. General-flow bounds
 concern successful executions and do not prove termination. Gate B1 passes
-for this supported slice. Mutable array indices and marked memory remain
-Step 8 work; function frames and value-carrying returns remain Step 9 work.
+for this supported slice. Mutable array indices and marked memory were
+delivered in Step 8; function frames and value-carrying returns remain
+Step 9 work.
 
 ### Step 8: memory, arrays, structs, and pointers
 
@@ -548,6 +549,18 @@ marked-value aliases where the concrete interpretation agrees; abstract
 negative and large values survive memory operations. A completed generated
 complexity proof exercises marked memory, and the typed heap does not
 make the bubble-sort proof impractical.
+
+**Completed for the supported slice:** Typed memory, local arrays and named structs, pointer
+aliases, aggregate copies, mutable indices, and marked array/field values
+are implemented. Gate B2 passes: generated marked-memory and typed-input
+complexity proofs, concrete C comparisons, abstract large-value tests, and
+the existing BubbleSort proof all pass.
+The heap uses disjoint input and local allocation identities and assumes
+well-defined C lifetimes and valid, correctly typed accesses. Cross-type
+pointer casts and marked byte reinterpretation are rejected. Only the
+unshadowed size parameter is accepted as a variable-length array bound;
+other bounds are rejected rather than losing their effects. See
+`docs\CONVENTIONS.md` for the supported slice and its limitations.
 
 ### Step 9: functions and function pointers
 

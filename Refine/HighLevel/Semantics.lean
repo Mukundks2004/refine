@@ -88,6 +88,30 @@ def ScalarOp.eval (op : ScalarOp) (a b : Int) : Int :=
   | .eq => if a = b then 1 else 0
   | .ne => if a ≠ b then 1 else 0
 
+def State.readMemory (state : State) (address : Address) : MemoryValue :=
+  if address.allocation = 0 && state.inputIsWord then
+    .integer 32 false (Int.ofNat (state.mem (address.offset.toNat / 4)).toNat)
+  else state.heap.read address
+
+def State.writeMemory (state : State) (address : Address) (value : MemoryValue) : State :=
+  if address.allocation = 0 && state.inputIsWord then
+    match value with
+    | .integer 32 false v =>
+      { state with mem := fun i =>
+          if i = address.offset.toNat / 4 then BitVec.ofInt 32 v else state.mem i }
+    | _ => state
+  else { state with heap := state.heap.write address value }
+
+def MemoryValue.scalar : MemoryValue → Int
+  | .integer _ _ value | .index value => value
+  | _ => 0
+
+def MemoryValue.address : MemoryValue → Option Address
+  | .pointer address => address
+  | _ => none
+
+mutual
+
 def Scalar.eval (n : Nat) (env : List Nat) : Scalar → State → State × Int
   | .const v, s => (s, v)
   | .word a, s => (s, Int.ofNat (a.eval n env s).toNat)
@@ -143,6 +167,96 @@ def Scalar.eval (n : Nat) (env : List Nat) : Scalar → State → State × Int
     let old := target.read s
     let value := scalarCast width signed (if decrease then old - 1 else old + 1)
     (target.write s value, if post then old else value)
+  | .memoryRead address, s =>
+    let result := address.eval n env s
+    (result.1, result.2.elim 0 (fun a => (result.1.readMemory a).scalar))
+  | .memoryWrite address width signed marked value, s =>
+    let target := address.eval n env s
+    let result := value.eval n env target.1
+    let converted := if marked then result.2 else scalarCast width signed result.2
+    let stored := if marked then MemoryValue.index converted
+      else MemoryValue.integer width signed converted
+    (target.2.elim result.1 (fun a => result.1.writeMemory a stored), converted)
+  | .memoryIncrement address width signed marked decrease post, s =>
+    let target := address.eval n env s
+    let old := target.2.elim 0 (fun a => (target.1.readMemory a).scalar)
+    let next := if decrease then old - 1 else old + 1
+    let converted := if marked then next else scalarCast width signed next
+    let stored := if marked then MemoryValue.index converted
+      else MemoryValue.integer width signed converted
+    (target.2.elim target.1 (fun a => target.1.writeMemory a stored),
+      if post then old else converted)
+  | .memoryModify address op width signed marked markedArithmetic computeWidth computeSigned value, s =>
+    let target := address.eval n env s
+    let old := target.2.elim 0 (fun a => (target.1.readMemory a).scalar)
+    let rhs := value.eval n env target.1
+    let left := if markedArithmetic then old else scalarCast computeWidth computeSigned old
+    let right := if markedArithmetic then rhs.2 else scalarCast computeWidth computeSigned rhs.2
+    let computed := op.eval left right
+    let converted := if marked then computed else scalarCast width signed computed
+    let stored := if marked then MemoryValue.index converted
+      else MemoryValue.integer width signed converted
+    (target.2.elim rhs.1 (fun a => rhs.1.writeMemory a stored), converted)
+  | .pointerNonzero pointer, s =>
+    let result := pointer.eval n env s
+    (result.1, if result.2.isSome then 1 else 0)
+  | .pointerEqual left right, s =>
+    let first := left.eval n env s
+    let second := right.eval n env first.1
+    (second.1, if first.2 = second.2 then 1 else 0)
+  | .pointerCompare op left right, s =>
+    let first := left.eval n env s
+    let second := right.eval n env first.1
+    let value := match first.2, second.2 with
+      | some a, some b => if a.allocation = b.allocation then op.eval a.offset b.offset else 0
+      | _, _ => 0
+    (second.1, value)
+  | .pointerDifference left right stride, s =>
+    let first := left.eval n env s
+    let second := right.eval n env first.1
+    let value := match first.2, second.2 with
+      | some a, some b =>
+        if a.allocation = b.allocation then Int.tdiv (a.offset - b.offset) stride else 0
+      | _, _ => 0
+    (second.1, value)
+
+def Pointer.eval (n : Nat) (env : List Nat) : Pointer → State → State × Option Address
+  | .null, s => (s, none)
+  | .address address, s => (s, some address)
+  | .read address, s =>
+    let result := address.eval n env s
+    (result.1, result.2.bind (fun a => (result.1.readMemory a).address))
+  | .write address value, s =>
+    let target := address.eval n env s
+    let result := value.eval n env target.1
+    (target.2.elim result.1 (fun a => result.1.writeMemory a (.pointer result.2)), result.2)
+  | .advance address offset stride, s =>
+    let base := address.eval n env s
+    let displacement := offset.eval n env base.1
+    (displacement.1, base.2.map (fun a => a.advance (displacement.2 * stride)))
+  | .increment address stride post, s =>
+    let target := address.eval n env s
+    let old := target.2.bind (fun a => (target.1.readMemory a).address)
+    let next := old.map (fun a => a.advance stride)
+    (target.2.elim target.1 (fun a => target.1.writeMemory a (.pointer next)),
+      if post then old else next)
+  | .modify address offset stride, s =>
+    let target := address.eval n env s
+    let old := target.2.bind (fun a => (target.1.readMemory a).address)
+    let displacement := offset.eval n env target.1
+    let next := old.map (fun a => a.advance (displacement.2 * stride))
+    (target.2.elim displacement.1 (fun a => displacement.1.writeMemory a (.pointer next)), next)
+  | .select test yes no, s =>
+    let result := test.eval n env s
+    if result.2 ≠ 0 then yes.eval n env result.1 else no.eval n env result.1
+  | .afterScalar left right, s => right.eval n env (left.eval n env s).1
+  | .afterPointer left right, s => right.eval n env (left.eval n env s).1
+
+end
+
+def State.copyMemory (state : State) (source destination : Address) (offsets : List Int) : State :=
+  offsets.foldl (fun result offset =>
+    result.writeMemory (destination.advance offset) (state.readMemory (source.advance offset))) state
 
 def runRange (checkCost stepCost : Nat) (step : Nat → State → State × Nat)
     (start : Nat) : Nat → State → State × Nat
@@ -193,5 +307,14 @@ def run (model : CostModel) (n : Nat) (env : List Nat) : Cmd → State → State
     let chosen :=
       if result.2 ≠ 0 then run model n env yes result.1 else run model n env no result.1
     (chosen.1, e.work model n + model.charge n .branch + chosen.2)
+  | .memoryCopy destination source offsets, s =>
+    let target := destination.eval n env s
+    let result := source.eval n env target.1
+    let final := match target.2, result.2 with
+      | some dest, some src => result.1.copyMemory src dest offsets
+      | _, _ => result.1
+    (final, destination.work model n + source.work model n +
+      offsets.length * (model.charge n .load + model.charge n .store))
+  | .pointerEval pointer, s => ((pointer.eval n env s).1, pointer.work model n)
 
 end Refine.HighLevel

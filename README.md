@@ -81,7 +81,8 @@ python -B tools\feasibility\test_feasibility.py FeasibilityTests.test_reusable_c
 The test checks proof axioms, primitive/branch/loop costs, and exact
 output/cost agreement with the preserved experiment. The initial range
 indices are nonnegative naturals; marked scalar locals use `Int`. General
-control is supported by Step 7; memory and function propagation remain in Steps 8-9. See
+control and typed memory are supported for the documented slice; function
+propagation remains Step 9 work. See
 `docs\CONVENTIONS.md` for the library and cost-policy boundaries.
 
 ## Inspect a C input
@@ -125,9 +126,10 @@ The proposed growth changes the theorem's claim, not the program.
 
 The current lowering supports scalar expressions, checked canonical ranges,
 and a separate general-control path for mutable loops, switch and control
-transfers. Dynamic array indices and indices that read a modified size
-parameter are not yet supported; pointer aliases and unsupported casts are
-rejected. Signed expressions
+transfers. Typed-memory lowering supports mutable array indices, named
+structs, pointers, aliases, and marked array elements and fields. Cross-type
+pointer casts and byte reinterpretation of marked values are rejected.
+Signed expressions
 are normalized as a whole before converting to the nonnegative DSL.
 Explicit operation events conservatively charge source work removed by
 normalization; these are not exact C instruction counts.
@@ -156,6 +158,6 @@ Step 5 preserves the small-proof interface through the usable command
 workflow. Step 6 supports scalar expressions and marked locals. General-flow
 complexity proofs bound terminating executions and do not establish termination;
 reusable invariant and decreasing-rank rules support loop proofs.
-Marked arrays/fields and function parameters/returns are planned for
-Steps 8 and 9. The supported slice and limits are in `docs\CONVENTIONS.md`. Legacy
+Marked function parameters/returns are planned for Step 9. The supported
+slice and limits are in `docs\CONVENTIONS.md`. Legacy
 sources remain recoverable in Git history.

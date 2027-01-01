@@ -226,7 +226,7 @@ void sample(unsigned *values, refine_index n) {}
     def test_unsupported_declarations_are_not_silently_skipped(self):
         cases = [
             ("unsigned shared;", "", "global/static/extern"),
-            ("struct Cell { unsigned value; };", "", "RecordDecl"),
+            ("union Cell { unsigned value; };", "", "only struct records"),
             ("", "volatile unsigned x = 1;", "volatile"),
             ("", "static unsigned x = 1;", "global/static/extern"),
         ]

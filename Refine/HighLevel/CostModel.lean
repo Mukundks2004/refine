@@ -77,6 +77,8 @@ def ScalarOp.indexPrimitive : ScalarOp → Primitive
   | .bitAnd | .bitOr | .bitXor => .wordBit
   | .shiftLeft | .shiftRight => .wordShift
 
+mutual
+
 def Scalar.work (model : CostModel) (n : Nat) : Scalar → Nat
   | .const _ => model.charge n .wordConst
   | .word a => a.work model n
@@ -102,5 +104,45 @@ def Scalar.work (model : CostModel) (n : Nat) : Scalar → Nat
     else model.charge n .localRead + model.charge n .wordConst +
       model.charge n (if decrease then .wordSub else .wordAdd)) +
       model.charge n .conversion + model.charge n .localWrite
+  | .memoryRead address => address.work model n + model.charge n .load
+  | .memoryWrite address _ _ _ value =>
+    address.work model n + value.work model n + model.charge n .store
+  | .memoryIncrement address width _ marked decrease _ =>
+    address.work model n + model.charge n .load + model.charge n .store +
+      model.charge n (if marked then (if decrease then .indexSub else .indexAdd)
+        else (if decrease then .wordSub else .wordAdd)) +
+      model.charge n (if width = 0 then .indexConst else .wordConst) +
+      model.charge n .conversion
+  | .memoryModify address op _ _ _ marked _ _ value =>
+    address.work model n + model.charge n .load + value.work model n +
+      model.charge n (if marked then op.indexPrimitive else op.primitive) +
+      model.charge n .conversion + model.charge n .store
+  | .pointerNonzero pointer => pointer.work model n + model.charge n .logic
+  | .pointerEqual left right =>
+    left.work model n + right.work model n + model.charge n .wordEq
+  | .pointerCompare _ left right =>
+    left.work model n + right.work model n + model.charge n .indexLt
+  | .pointerDifference left right _ =>
+    left.work model n + right.work model n + model.charge n .indexSub
+
+def Pointer.work (model : CostModel) (n : Nat) : Pointer → Nat
+  | .null | .address _ => model.charge n .indexConst
+  | .read address => address.work model n + model.charge n .load
+  | .write address value =>
+    address.work model n + value.work model n + model.charge n .store
+  | .advance address offset _ =>
+    address.work model n + offset.work model n + model.charge n .indexAdd
+  | .increment address _ _ =>
+    address.work model n + model.charge n .load + model.charge n .indexAdd +
+      model.charge n .store
+  | .modify address offset _ =>
+    address.work model n + offset.work model n + model.charge n .load +
+      model.charge n .indexAdd + model.charge n .store
+  | .select test yes no =>
+    test.work model n + model.charge n .branch + max (yes.work model n) (no.work model n)
+  | .afterScalar left right => left.work model n + right.work model n
+  | .afterPointer left right => left.work model n + right.work model n
+
+end
 
 end Refine.HighLevel

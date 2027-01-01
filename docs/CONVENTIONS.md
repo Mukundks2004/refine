@@ -89,7 +89,28 @@ Abstract pointers/addresses are unbounded, typed model values, not wasm32
 integers. Concrete byte layouts describe ordinary C reference execution;
 they do not authorize representing an unbounded marked field as eight
 abstract bytes or permitting arbitrary byte casts of it. The typed memory
-representation and pointer/lifetime rules are Step 8 work.
+stores fixed-width integers, mathematical marked integers, and pointers in
+distinct cells. An address consists of an unbounded allocation identity and
+signed byte offset. Array indexing and pointer arithmetic use the wasm32
+element stride; struct fields use the wasm32 alignment and padding above.
+Aggregate assignment copies a snapshot of its leaf cells and charges a load
+and store per cell.
+
+The configured input array begins at `Address.input 0 0`; other externally
+supplied objects use distinct `Address.input` identities. Generated local
+objects use `Address.local` identities, disjoint from every input identity.
+One local allocation site may be reused on repeated entry to its scope; valid
+executions must respect C object lifetimes and must not read uninitialized
+storage. The interpreter does not dynamically enforce lifetime, bounds,
+alignment, initialization, or pointer provenance. Pointer subtraction and
+ordering require the corresponding well-defined C relationship.
+
+For `u32` input, `State.mem` remains the compatibility representation and
+allocation zero is bridged to its 32-bit cells. For typed input,
+`inputIsWord := false` selects `State.heap`. Supplied heaps must contain
+properly typed, canonical values at valid addresses and use the input
+allocation namespace for external objects. Invalid or incorrectly typed reads
+are not runtime errors and do not establish C correspondence.
 
 Concrete C/DSL comparisons apply where the concrete source execution is
 defined and its conversions/addresses agree with the marked abstraction.
@@ -101,16 +122,16 @@ only when its executed bounds, indices, and arithmetic agree with the
 documented `Int` interpretation. For example, bubble sort's outer test is
 false for n = 0 in C; a normalized empty range must remain empty. A negative
 intermediate or mutable bound must not silently acquire a different meaning.
-Signed marked scalar expressions are supported in the Step 6 scalar path;
-marked array elements/fields and marked function boundaries are assigned
-to Steps 8 and 9, respectively.
+Signed marked scalar expressions, array elements, and fields are supported;
+marked function boundaries remain Step 9 work.
 
 ## Initial input metadata
 
 Each acceptance configuration is a UTF-8 `*.refine.json` file beside its C
 source. Paths are relative to the metadata file, not to the invoking shell.
-This explicit format starts with one in-place unsigned-32-bit array and a
-marked size parameter; it does not restrict the final requested C scope.
+This explicit format describes one in-place array and a marked size
+parameter; it does not restrict the final requested C scope. The element
+type may be `u32`, `refine_index`, or `struct Name`.
 
 ```json
 {
@@ -151,7 +172,7 @@ a source-supplied arbitrary expression.
 The Step 2 frontend rejects unknown/duplicate/missing fields, unknown
 versions, absent entry definitions, mismatched parameter types, and
 unsupported growth forms. Initial entries must return `void` and have
-exactly the configured unsigned-int pointer and marked size parameters.
+exactly the configured element pointer and marked size parameters.
 Typedef aliases are accepted; merely writing unmarked `long long` is not
 the same as using `refine_index`. This validates metadata, not program
 safety or the claimed complexity.
@@ -188,8 +209,8 @@ Clang's `qualType`, available `desugaredQualType`, casts, operator opcodes,
 postfix/prefix flags, and empty `for` child slots are retained. The added
 `type.isIndexTypedef` flag identifies an actual source typedef chain
 ending in `refine_index`; it is **not** complete marked-expression domain
-propagation or execution semantics by itself. Step 6 supplies scalar propagation;
-array/field and function-boundary propagation belong to Steps 8 and 9.
+propagation or execution semantics by itself. Scalar and memory lowering
+propagate marked values; function-boundary propagation belongs to Step 9.
 
 Each source-bearing node has an absolute-file `span`: UTF-8 byte offsets
 (end exclusive), 1-based lines, and byte columns. Macro nodes use expansion
@@ -198,8 +219,9 @@ in Clang's `range` and `loc` fields. Type-only metadata may have a null span.
 
 The adapter accepts declarations, `for`/`while`/`do`/`switch`/`if` statements,
 array indexing, integer literals, operators, and casts needed for the
-first workflow. It inspects the entire input translation unit, not just
-the selected entry body. Unsupported node kinds, including calls and records,
+first workflow, including named structs and fields. It inspects the entire
+input translation unit, not just the selected entry body. Unsupported node
+kinds, including calls,
 are reported with source locations rather
 than skipped. Globals, static/extern locals, variadic and volatile forms,
 and declarations from included files are also currently rejected.
@@ -252,20 +274,28 @@ Division and remainder round toward zero. The normal well-behaved-C
 contract excludes division by zero and undefined signed arithmetic.
 Bitwise operations on marked integers remain unspecified and are rejected.
 
-Marked arrays/fields, marked function arguments/returns, and mutable
-marked locals as array indices are not yet supported.
-Scalar effects that write array elements as subexpressions, dereferences,
-and calls await the later memory and function stages. Unsupported cases
-are rejected, not modeled as naturals or silently converted. The general
-control path supports mutable marked loop bounds/counters; Step 8 owns marked array elements/fields
-and indices, and Step 9 marked function arguments/returns.
+Memory lowering supports local arrays and named structs, marked elements and
+fields, mutable indices, address-taking, pointer aliases, and supported
+memory operations within expressions. It preserves sequencing for defined C
+executions; operand order is fixed where C leaves it unspecified. Marked
+function arguments/returns and calls remain Step 9 work. Cross-type pointer
+casts and byte-level reinterpretation of marked values are rejected. Local
+variable-length arrays are accepted only with the unshadowed size parameter
+as their one-dimensional bound; other bounds are rejected because Clang's
+JSON does not expose their evaluation. Shadowed struct and typedef names
+in memory lowering are also rejected.
 
 The compiler JSON parser accepts AST nesting up to 512 levels; deeper input
 is rejected. The original compact u32/range path is retained for previously
 supported examples, while broader scalar expressions use the scalar path.
 General control uses `Flow`; its input-size parameter is copied into mutable
 state, while costs and growth retain the original input size. Array indices
-that refer to a modified size parameter are rejected.
+that refer to mutable values use the memory path when the simpler paths
+cannot represent them.
+
+Generated typed-input workspaces expose `initialState (heap : Memory)` and
+`executeInput (fuel n : Nat) (heap : Memory)`; the existing `u32` interface
+is unchanged.
 
 A compact range must declare one initialized marked counter, have a nonnegative
 constant lower bound, test `counter < bound`, and increment by `++`.
@@ -309,20 +339,23 @@ Import `Refine` or `Refine.HighLevel`; declarations live in
 
 | Module under `Refine\HighLevel` | Responsibility |
 | --- | --- |
+| `Memory.lean` | Typed cells, disjoint allocation namespaces, addresses, and heap operations. |
 | `Syntax.lean` | State, primitive categories, and the `Index`, `Word`, `Test`, `Cmd` types. |
 | `CostModel.lean` | Pricing interface, expression/event work, `unitCost`. |
 | `Semantics.lean` | Expression evaluation and executable `run`/`runRange`. |
 | `Bounds.lean` | Lexical index caps, conservative budgets, soundness and complexity theorems. |
+| `Flow.lean` | General control-flow execution and cost bounds. |
 | `Examples.lean` | Separate manually encoded programs and the small completed complexity proofs. |
 | `Tests.lean` | Separate kernel/runtime checks and comparisons with the preserved prototype. |
 
 `run model n env program state` returns final state and natural-number
-cost. Data is still `BitVec 32`; memory has natural-number cell addresses.
-Lexical indices use `Nat`, pure bounds are evaluated once, and subtraction
-is truncated. This interface is only for the initial nonnegative,
-canonical-loop specialization. It is not the later typed heap or signed
-marked-`Int` semantics. The frontend must check that lowering into it is
-valid rather than use natural subtraction for arbitrary signed expressions.
+cost. The compact word operations use `BitVec 32` and natural-number cell
+indices. Their lexical indices use `Nat`, pure bounds are evaluated once,
+and subtraction is truncated. This compact path is only for the initial
+nonnegative, canonical-loop specialization. The same state and command
+syntax also provide the typed heap and signed marked-`Int` operations
+described above. The frontend must check compact lowering rather than use
+natural subtraction for arbitrary signed expressions.
 
 `CostModel.charge n primitive` gives a nonnegative operation price. The
 syntax contains no prices; the same program can be evaluated under a

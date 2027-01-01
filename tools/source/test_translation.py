@@ -444,15 +444,12 @@ def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
 
     def test_noncanonical_or_effectful_loops_are_rejected(self):
         bodies = [
-            "for (refine_index i=0; i<n; i+=2) { values[i] = 1; }",
-            "for (refine_index i=0; i<n-i; ++i) { values[i] = 1; }",
-            "for (refine_index i=0; i<n++; ++i) { values[i] = 1; }",
-            "for (refine_index i=0; i<n; ++i) { values[i++] = 1; }",
-            "for (refine_index i=0; i<n; ++i) { values[i-1] = 1; }",
-            "for (refine_index i=0; i<n; ++i) { unsigned *p=values; p[i]=1; }",
-            "for (refine_index i=0; i<(unsigned long long)n; ++i) { values[i]=1; }",
-            "for (refine_index i=0; i<(long long)n; ++i) { values[i]=1; }",
-            "while (n > 0) { n--; } values[n] = 1;",
+            "for (refine_index i=0; i<n; ++i) { unsigned *p=(unsigned *)1; p[i]=1; }",
+            "refine_index a[n + 1]; a[0] = 1; values[0] = (unsigned)a[0];",
+            "refine_index a[2][n]; a[1][0] = 1; values[0] = (unsigned)a[1][0];",
+            "refine_index a[1]; unsigned *p = (unsigned *)a; values[0] = *p;",
+            "struct Cell { int x; }; { struct Cell { int y; };"
+            " struct Cell c; c.y = 1; values[0] = c.y; }",
         ]
         with tempfile.TemporaryDirectory(prefix="refine-reject-") as directory:
             for body in bodies:
@@ -462,6 +459,240 @@ def zeroState : State := { mem := fun _ => 0, locals := fun _ => 0 }
                         "void sample(unsigned *values, refine_index n) {\n" + body + "\n}",
                     )
                     self.assertIn(str(source) + ":3:", self.emit(path, expected=1))
+
+    def test_typed_memory_aliases_structs_and_mutable_indices(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        examples = [
+            ("""struct Pair { refine_index k; unsigned *p; };
+void sample(unsigned *values, refine_index n) {
+  refine_index a[3] = {1, 2, 3};
+  struct Pair pairs[2];
+  refine_index *q = &a[1];
+  pairs[0].k = *q;
+  pairs[0].p = values;
+  pairs[1] = pairs[0];
+  if (n > 0) pairs[0].p[n - 1] = (unsigned)pairs[1].k;
+}""", lambda n: [5] * (n - 1) + [2]),
+            ("""void sample(unsigned *values, refine_index n) {
+  refine_index i = 0;
+  while (i < n) values[i++] += 2;
+}""", lambda n: [7] * n),
+            ("""void sample(unsigned *values, refine_index n) {
+  refine_index i = n;
+  while (i > 0) { i--; values[i] = values[i] + (unsigned)i; }
+}""", lambda n: [5 + i for i in range(n)]),
+            ("""void sample(unsigned *values, refine_index n) {
+  refine_index a[n];
+  refine_index i = 0;
+  while (i < n) { a[i] = i + 2; i++; }
+  i = 0;
+  while (i < n) { values[i] = (unsigned)a[i]; i++; }
+}""", lambda n: [i + 2 for i in range(n)]),
+            ("""void sample(unsigned *values, refine_index n) {
+  refine_index a[2] = {-4, 8};
+  refine_index *p = a;
+  refine_index *q = p;
+  (*q)++;
+  values[0] = (unsigned)*p;
+  p++;
+  *p += 3;
+  if (n > 1) values[1] = (unsigned)a[1];
+}""", lambda n: [4294967293] + ([11] if n > 1 else []) + [5] * max(0, n - 2)),
+            ("""struct Cell { refine_index k; unsigned *p; };
+void sample(unsigned *values, refine_index n) {
+  struct Cell cells[2];
+  struct Cell *p = cells;
+  p->k = 3;
+  p->p = values;
+  p++;
+  p->k = 4;
+  (p - 1)->p[0] = (unsigned)(p->k + (p - 1)->k);
+}""", lambda n: [7] + [5] * (n - 1)),
+            ("""void sample(unsigned *values, refine_index n) {
+  refine_index a[4] = {5, [2] = 9};
+  values[0] = (unsigned)(a[0] + a[1] + a[2] + a[3]);
+}""", lambda n: [14] + [5] * (n - 1)),
+            ("""void sample(unsigned *values, refine_index n) {
+  unsigned *p = values;
+  unsigned *q = p + n - 1;
+  q -= n - 1;
+  if (q == p && q <= p) values[0] = (unsigned)((p + n) - q);
+}""", lambda n: [n] + [5] * (n - 1)),
+            ("""void sample(unsigned *values, refine_index n) {
+  unsigned *p = n > 1 ? values : 0;
+  if (p) p[0] = 8; else values[0] = 6;
+}""", lambda n: [8 if n > 1 else 6] + [5] * (n - 1)),
+            ("""void sample(unsigned *values, refine_index n) {
+  unsigned *p = values;
+  refine_index i = 0;
+  0[p] = 7;
+  (i++, p)[0] += 1;
+  values[0] += (unsigned)i;
+}""", lambda n: [9] + [5] * (n - 1)),
+            ("""void sample(unsigned *values, refine_index n) {
+  refine_index a[2][3] = {{1, 2, 3}, {4, 5, 6}};
+  a[1][2] += a[0][1];
+  values[0] = (unsigned)a[1][2];
+}""", lambda n: [8] + [5] * (n - 1)),
+        ]
+        with tempfile.TemporaryDirectory(prefix="refine-memory-") as directory:
+            for body, expected in examples:
+                with self.subTest(body=body):
+                    metadata, source = self.make_input(
+                        directory, "typedef long long refine_index;\n" + body + "\n",
+                    )
+                    generated = self.emit(metadata)
+                    self.assertIn("def program : Flow", generated)
+                    cases = [{"entry": "sample", "input": [5] * n, "output": expected(n), "cost": 0}
+                             for n in (1, 2, 4)]
+                    script = Path(directory) / "Generated.lean"
+                    script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 5, locals := fun _ => 0 }
+""" + "\n".join(
+                        "#guard ((Flow.execute unitCost " + str(len(case["input"])) +
+                        " [] 512 program initial).map (fun r => (List.range " +
+                        str(len(case["input"])) +
+                        ").map (fun i => (r.state.mem i).toNat))) == some " +
+                        json.dumps(case["output"])
+                        for case in cases
+                    ) + "\n", encoding="utf-8")
+                    checked = subprocess.run(
+                        [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                        text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                    self.compare_c(cases, [source], directory)
+
+    def test_marked_memory_preserves_unbounded_values_through_aliases(self):
+        lake = shutil.which("lake")
+        if not lake:
+            self.skipTest("Execution integration requires Lake")
+        with tempfile.TemporaryDirectory(prefix="refine-marked-memory-") as directory:
+            metadata, _ = self.make_input(
+                directory, "typedef long long refine_index;\n"
+                "void sample(unsigned *values, refine_index n) {\n"
+                " refine_index a[2]; refine_index *p = a;\n"
+                " p[0] = n * n; p[1] = -n; p[0] += 1; p[1]--;\n"
+                " values[0] = p[0] > n && p[1] < -n;\n}\n",
+            )
+            generated = self.emit(metadata)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#guard ((Flow.execute unitCost (2 ^ 70) [] 512 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some 1
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_typed_input_arrays_match_c(self):
+        lake, node = shutil.which("lake"), shutil.which("node")
+        if not (lake and node):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        examples = [
+            ("refine_index", "typedef refine_index index_alias;\n"
+             "void sample(index_alias *values, refine_index n) { values[0] += 3; }\n"),
+            ("struct Cell", "struct Cell { refine_index k; unsigned *p; };\n"
+             "void sample(struct Cell *values, refine_index n) {"
+             " refine_index *p = &values[0].k; *p += 3; }\n"),
+        ]
+        with tempfile.TemporaryDirectory(prefix="refine-input-memory-") as directory:
+            for element, source_text in examples:
+                with self.subTest(element=element):
+                    metadata, source = self.make_input(
+                        directory, "typedef long long refine_index;\n" + source_text,
+                        arrays={"values": {"length_parameter": "n", "element_type": element,
+                                           "access": "read_write"}},
+                    )
+                    generated = self.emit(metadata)
+                    script = Path(directory) / "Generated.lean"
+                    script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State :=
+  { mem := fun _ => 0, locals := fun _ => 0, inputIsWord := false,
+    heap := { cells := fun a => if a = ⟨0, 0⟩ then .index (-5) else .uninitialized } }
+#guard ((Flow.execute unitCost 1 [] 512 program initial).map
+  (fun r => r.state.readMemory ⟨0, 0⟩)) == some (.index (-2))
+""", encoding="utf-8")
+                    checked = subprocess.run(
+                        [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                        text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                    wasm = Path(directory) / "reference.wasm"
+                    compiled = subprocess.run(
+                        [self.zig, "cc", *TARGET_FLAGS, "-O2", "-nostdlib", "-Wl,--no-entry",
+                         "-Wl,--export=sample", str(source), "-o", str(wasm)],
+                        cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=90,
+                    )
+                    self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+                    compared = subprocess.run(
+                        [node, "-e", """
+const fs = require("fs");
+const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(process.argv[1]))).exports;
+const memory = new DataView(e.memory.buffer);
+memory.setBigInt64(16, -5n, true);
+e.sample(16, 1n);
+if (memory.getBigInt64(16, true) !== -2n) throw Error("C result differs");
+""", str(wasm)], capture_output=True, text=True, encoding="utf-8", timeout=60,
+                    )
+                    self.assertEqual(compared.returncode, 0, compared.stdout + compared.stderr)
+
+    def test_input_pointer_aliases_external_allocation(self):
+        lake, node = shutil.which("lake"), shutil.which("node")
+        if not (lake and node):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        with tempfile.TemporaryDirectory(prefix="refine-input-alias-") as directory:
+            metadata, source = self.make_input(
+                directory, "typedef long long refine_index;\n"
+                "struct Cell { refine_index *p; };\n"
+                "void sample(struct Cell *values, refine_index n) { *values[0].p += 3; }\n",
+                arrays={"values": {"length_parameter": "n", "element_type": "struct Cell",
+                                   "access": "read_write"}},
+            )
+            generated = self.emit(metadata)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State :=
+  { mem := fun _ => 0, locals := fun _ => 0, inputIsWord := false,
+    heap := { cells := fun a =>
+      if a = Address.input 0 0 then .pointer (some (Address.input 1 0))
+      else if a = Address.input 1 0 then .index (-5) else .uninitialized } }
+#guard ((Flow.execute unitCost 1 [] 512 program initial).map
+  (fun r => r.state.readMemory (Address.input 1 0))) == some (.index (-2))
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            wasm = Path(directory) / "reference.wasm"
+            compiled = subprocess.run(
+                [self.zig, "cc", *TARGET_FLAGS, "-O2", "-nostdlib", "-Wl,--no-entry",
+                 "-Wl,--export=sample", str(source), "-o", str(wasm)],
+                cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=90,
+            )
+            self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+            compared = subprocess.run(
+                [node, "-e", """
+const fs = require("fs");
+const e = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(process.argv[1]))).exports;
+const memory = new DataView(e.memory.buffer);
+memory.setUint32(16, 32, true);
+memory.setBigInt64(32, -5n, true);
+e.sample(16, 1n);
+if (memory.getBigInt64(32, true) !== -2n) throw Error("C result differs");
+""", str(wasm)], capture_output=True, text=True, encoding="utf-8", timeout=60,
+            )
+            self.assertEqual(compared.returncode, 0, compared.stdout + compared.stderr)
 
     def test_general_control_flow_matches_c(self):
         lake = shutil.which("lake")

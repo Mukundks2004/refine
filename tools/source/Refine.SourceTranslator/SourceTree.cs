@@ -7,10 +7,11 @@ internal sealed class SourceTree
 {
     private static readonly HashSet<string> Supported =
     [
-        "TranslationUnitDecl", "TypedefDecl", "FunctionDecl", "ParmVarDecl", "VarDecl",
+        "TranslationUnitDecl", "TypedefDecl", "RecordDecl", "FieldDecl", "FunctionDecl", "ParmVarDecl", "VarDecl",
         "CompoundStmt", "DeclStmt", "ForStmt", "IfStmt", "NullStmt", "BinaryOperator",
         "CompoundAssignOperator", "UnaryOperator", "IntegerLiteral", "CharacterLiteral", "DeclRefExpr",
-        "ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ArraySubscriptExpr",
+        "ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ArraySubscriptExpr", "MemberExpr",
+        "InitListExpr", "ImplicitValueInitExpr",
         "ConditionalOperator", "WhileStmt", "DoStmt", "SwitchStmt", "CaseStmt",
         "DefaultStmt", "BreakStmt", "ContinueStmt", "ReturnStmt", "ConstantExpr",
     ];
@@ -37,6 +38,7 @@ internal sealed class SourceTree
         for (var i = children.Count - 1; i >= 0; i--)
             if (children[i] is JsonObject node && node["isImplicit"]?.GetValue<bool>() == true)
                 children.RemoveAt(i);
+        NormalizeInitializers(ast);
         RewriteIds(ast);
         Visit(ast, Text(ast, "id"));
         foreach (var declaration in declarations.Values.Where(n => Text(n, "kind") == "TypedefDecl"))
@@ -50,6 +52,21 @@ internal sealed class SourceTree
                 !declarations.ContainsKey(Text(node["referencedDecl"] as JsonObject, "id")))
                 Fail(node, "declaration reference could not be resolved");
         }
+    }
+
+    private void NormalizeInitializers(JsonObject node)
+    {
+        if (Text(node, "kind") == "InitListExpr" && node["array_filler"] is JsonArray filler)
+        {
+            if (filler.Count == 0 || filler[0] is not JsonObject implicitValue ||
+                Text(implicitValue, "kind") != "ImplicitValueInitExpr" ||
+                Children(node).Count != 0)
+                throw new FrontendException($"{source}: unsupported array initializer representation");
+            node["inner"] = new JsonArray(filler.Skip(1).Select(value => value?.DeepClone()).ToArray());
+            node.Remove("array_filler");
+        }
+        foreach (var child in Children(node).OfType<JsonObject>())
+            NormalizeInitializers(child);
     }
 
     public JsonObject Describe(InputDescription input)
@@ -69,8 +86,26 @@ internal sealed class SourceTree
             Fail(entry, "initial entry must return void and have exactly the named size and array parameters");
         if (size["type"]?["isIndexTypedef"]?.GetValue<bool>() != true)
             Fail(size, "size parameter must have refine_index type (or a typedef alias)");
-        if (CanonicalType(array) != "unsigned int *")
-            Fail(array, "read_write u32 array parameter must have type unsigned int *");
+        var elementType = input.Arrays.Single().Value.ElementType;
+        if (elementType == "u32")
+        {
+            if (CanonicalType(array) != "unsigned int *")
+                Fail(array, "read_write u32 array parameter must have type unsigned int *");
+        }
+        else
+        {
+            var qualified = Text(array["type"] as JsonObject, "qualType").Trim();
+            if (!qualified.EndsWith('*'))
+                Fail(array, "array parameter must be a pointer to the configured element type");
+            var pointee = qualified[..^1].Trim();
+            var alias = declarations.Values.FirstOrDefault(d => Text(d, "kind") == "TypedefDecl" &&
+                Text(d, "scopeId") == Text(ast, "id") && Text(d, "name") == pointee);
+            var matches = elementType == "refine_index"
+                ? pointee == "refine_index" || alias is not null && IsIndexType(alias["type"] as JsonObject)
+                : pointee == elementType || alias is not null && CanonicalType(alias) == elementType;
+            if (!matches)
+                Fail(array, $"array parameter must point to '{elementType}'");
+        }
         var descriptions = new JsonArray();
         foreach (var declaration in declarations.Values)
         {
@@ -134,10 +169,14 @@ internal sealed class SourceTree
             Fail(node, $"unsupported source node '{kind}' in the initial frontend");
         if (kind == "VarDecl" && (scope == Text(ast, "id") || node["storageClass"] is not null))
             Fail(node, "global/static/extern variables are not supported in the initial frontend");
+        if (kind == "RecordDecl" && Text(node, "tagUsed") is not ("" or "struct"))
+            Fail(node, "only struct records are supported");
+        if (kind == "FieldDecl" && node["isBitfield"]?.GetValue<bool>() == true)
+            Fail(node, "bit-fields are not supported");
         if (node["variadic"]?.GetValue<bool>() == true ||
             Text(node["type"] as JsonObject, "qualType").Contains("volatile", StringComparison.Ordinal))
             Fail(node, "variadic and volatile forms are not supported in the initial frontend");
-        if (kind is "TypedefDecl" or "FunctionDecl" or "ParmVarDecl" or "VarDecl")
+        if (kind is "TypedefDecl" or "RecordDecl" or "FieldDecl" or "FunctionDecl" or "ParmVarDecl" or "VarDecl")
             declarations.Add(Text(node, "id"), node);
         if (kind is "TranslationUnitDecl" or "FunctionDecl" or "CompoundStmt" or "ForStmt")
             scope = Text(node, "id");

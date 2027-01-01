@@ -50,6 +50,10 @@ def budget (model : CostModel) (n : Nat) (caps : List Nat) : Cmd → Nat
   | .scalarIf e yes no =>
     e.work model n + model.charge n .branch +
       max (budget model n caps yes) (budget model n caps no)
+  | .memoryCopy destination source offsets =>
+    destination.work model n + source.work model n +
+      offsets.length * (model.charge n .load + model.charge n .store)
+  | .pointerEval pointer => pointer.work model n
 
 theorem runRange_cost_le
     (checkCost stepCost : Nat) (step : Nat → State → State × Nat)
@@ -77,6 +81,8 @@ theorem run_cost_le_budget (model : CostModel) (c : Cmd)
   | store i v => exact Nat.le_refl _
   | scalarEval e => exact Nat.le_refl _
   | scalarStore i e => exact Nat.le_refl _
+  | memoryCopy destination source offsets => exact Nat.le_refl _
+  | pointerEval pointer => exact Nat.le_refl _
   | scalarIf e yes no hy hn =>
     simp only [run, budget]
     split

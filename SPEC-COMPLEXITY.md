@@ -441,10 +441,15 @@ not make a fixed-width C length unbounded.
   general-control path supports mutable loops, structured transfers, and
   switch labels nested in conditionals or loops. Fuel stability and
   invariant-based bounds are proved, and a generated mutable-loop proof
-  passes. General-flow bounds do not establish termination; mutable array
-  indices remain Step 8 work.
-- Full marked-`Int` propagation, typed memory, and the broader C
-  requirements remain later work. The bounded lowering is not evidence
+  passes. General-flow bounds do not establish termination.
+- Step 8 adds typed abstract memory, local arrays and named structs,
+  pointers and aliases, mutable indices, and marked elements and fields.
+  C/DSL comparisons and generated marked-memory proofs cover the supported
+  cases. Byte reinterpretation of marked values and cross-type pointer casts
+  are not supported; variable-length array bounds are restricted as
+  documented in `docs\CONVENTIONS.md`.
+- Marked function boundaries and the broader C requirements remain later
+  work. The bounded lowering is not evidence
   that the full proposed language already works.
 
 This is a verified automatic bounded-loop translation/proof milestone,
