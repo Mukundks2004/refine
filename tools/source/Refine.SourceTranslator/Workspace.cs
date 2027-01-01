@@ -161,10 +161,13 @@ internal sealed class Workspace(string root, string name)
         EnsureCurrent();
         if (HashFile(ProofPath) != proofHash || HashFile(ManifestPath) != manifestHash)
             throw new FrontendException("proof or generation snapshot changed during checking; run check again");
+        var recursiveCalls = generated.Contains(".linked functions ", StringComparison.Ordinal);
         Console.WriteLine(guardedCalls
             ? "VERIFIED: successful modeled executions have the claimed complexity; termination and freedom from recursive calls are not established; no admissions or custom axioms."
             : flowProgram
-                ? "VERIFIED: all terminating executions have the claimed complexity; termination is not established; no admissions or custom axioms."
+                ? recursiveCalls
+                    ? "VERIFIED: all successful modeled executions, including recursive executions, have the claimed complexity; termination is not established; no admissions or custom axioms."
+                    : "VERIFIED: all terminating executions have the claimed complexity; termination is not established; no admissions or custom axioms."
                 : "VERIFIED: the generated program has the claimed complexity; no admissions or custom axioms.");
     }
 

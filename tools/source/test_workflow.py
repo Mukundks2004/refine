@@ -335,71 +335,115 @@ end {self.module}
 """, encoding="utf-8")
         self.assertIn("VERIFIED:", self.cli("check", self.name))
 
-    def test_deferred_marked_call_complexity_and_recursion_warning(self):
+    def test_recursive_complexity_uses_recurrence(self):
         self.require_lean()
         metadata, _ = self.make_input(
             self.directory, "typedef long long refine_index;\n"
-            "refine_index first(refine_index x) { return x + 1; }\n"
-            "refine_index wrapper(refine_index x) {\n"
-            " refine_index (*f)(refine_index) = first; return f(x);\n}\n"
-            "void sample(unsigned *values, refine_index n) {\n"
-            " refine_index (*unused)(refine_index) = wrapper;\n"
-            " values[0] = (unsigned)wrapper(n);\n}\n",
+            "void walk(refine_index k) { if (k > 0) walk(k - 1); }\n"
+            "void sample(unsigned *values, refine_index n) { walk(n); }\n",
         )
         self.generate(metadata)
         generated = self.generated.read_text(encoding="utf-8")
-        self.assertIn("recursive or reentrant executions are unsupported", generated)
-        functions = re.findall(r"def (function_n\d+) : Flow :=", generated)
-        self.assertTrue(functions)
+        function = re.search(r"def (function_n\d+) : Flow :=", generated).group(1)
         self.proof.write_text(f"""import {self.module}.Generated
 namespace {self.module}
 open Refine.HighLevel
-private theorem dispatch_bound (n depth index : Nat) :
-    Flow.CostBound unitCost n [] [] (deferredFunction depth index) (100 * (depth + 1)) := by
-  induction depth generalizing index with
+set_option maxHeartbeats 150000
+set_option linter.unusedSimpArgs false
+private def key (s : State) : Int :=
+  (s.readMemory (Address.local (s.frames.base + 2) 0)).scalar
+private def pre (rank _ : Nat) (s : State) : Prop := key s ≤ (rank : Int)
+private def recurCost (rank _ : Nat) : Nat := 100 * (rank + 1)
+private theorem walk_bound (n rank : Nat) :
+    Flow.BoundFrom functions unitCost n [] {function} (pre rank 0) (recurCost rank 0) := by
+  refine Flow.recurrence_cost_le functions unitCost n [] pre recurCost ?_ rank 0 _ rfl
+  intro k target body lookup ih
+  cases target with
+  | succ target => simp [functions] at lookup
   | zero =>
-    rw [deferredFunction]
-    apply Flow.CostBound.weaken (Flow.CostBound.call Flow.CostBound.breakFlow)
-    simp [unitCost]
-  | succ depth ih =>
-    rcases index with _ | _ | index
-    all_goals
-      apply Flow.CostBound.weaken
-      · rw [deferredFunction] <;> try omega
-        repeat first
-          | exact ih _
-          | apply Flow.CostBound.seq
-          | apply Flow.CostBound.branch
-          | apply Flow.CostBound.call
-          | apply Flow.CostBound.callLazy
-          | apply Flow.CostBound.breakFlow
-          | apply Flow.CostBound.returnFlow
-          | apply Flow.CostBound.atom; simp [EnvBound]
-      · simp [budget, Scalar.work, Pointer.work, eventWork, unitCost] <;> omega
+    change some {function} = some body at lookup
+    cases lookup
+    unfold {function}
+    apply Flow.BoundFrom.weaken
+    case h =>
+      apply Flow.BoundFrom.seq (hb := Flow.BoundFrom.returnFlow)
+      apply Flow.BoundFrom.seq (hb := Flow.BoundFrom.atom _ (env := []) (caps := []) (by simp [EnvBound]))
+      refine Flow.branch_cost_le _ _ _ _ _ _ _ _ (bound := 100 * k + 50) ?_ ?_
+      · intro s hp ht
+        have positive : 0 < key s := by
+          by_cases h : 0 < key s
+          · exact h
+          · exfalso
+            apply ht
+            have nonpositive : key s ≤ 0 := by omega
+            simpa [Scalar.eval, Pointer.eval, ScalarOp.eval, SignedIndex.eval, key] using nonpositive
+        apply Flow.BoundFrom.weaken
+        case h =>
+          apply Flow.BoundFrom.atom_seq (env := []) (caps := []) _ _ (by simp [EnvBound])
+          intro _ hs
+          subst_vars
+          apply Flow.BoundFrom.atom_seq (env := []) (caps := []) _ _ (by simp [EnvBound])
+          intro _ hs
+          subst_vars
+          apply Flow.BoundFrom.seq (hb := Flow.BoundFrom.atom _ (env := []) (caps := []) (by simp [EnvBound]))
+          refine Flow.invoke_cost_le _ _ [] (caps := []) _ _ _ _ (body := {function})
+            _ (calleePre := pre (k - 1) 0) (bound := recurCost (k - 1) 0) rfl (by simp [EnvBound]) ?_ ?_
+          · intro _ hs
+            subst_vars
+            have hk : key s ≤ (k : Int) := hp
+            simp [pre, key, run, Scalar.eval, Pointer.eval, ScalarOp.eval, SignedIndex.eval,
+              State.readLocal_writeLocal_other]
+            unfold key at hk
+            omega
+          · exact ih (k - 1) (by have : key s ≤ (k : Int) := hp; omega) 0 _ rfl
+        case hle =>
+          simp [recurCost, budget, Scalar.work, Pointer.work, SignedIndex.work, eventWork, unitCost]
+          have : key s ≤ (k : Int) := hp
+          omega
+      · intro s hp ht
+        refine Flow.BoundFrom.weaken (Flow.BoundFrom.atom .skip (env := []) (caps := []) (by simp [EnvBound])) ?_
+        simp [budget]
+    case hle =>
+      simp [recurCost, budget, Scalar.work, Pointer.work, SignedIndex.work, eventWork, unitCost]
+      omega
+
 theorem complexity : Flow.HasComplexity unitCost program growth := by
-  refine ⟨500, 1, ?_⟩
+  refine ⟨350, 1, ?_⟩
   intro n hn fuel state result he
-  have bound : Flow.CostBound unitCost n [] [] program 500 := by
-    apply Flow.CostBound.weaken
-    · simp only [program, {", ".join(functions)}]
-      repeat first
-        | exact dispatch_bound n _ _
-        | apply Flow.CostBound.seq
-        | apply Flow.CostBound.branch
-        | apply Flow.CostBound.call
-        | apply Flow.CostBound.callLazy
-        | apply Flow.CostBound.breakFlow
-        | apply Flow.CostBound.returnFlow
-        | apply Flow.CostBound.atom; simp [EnvBound]
-    · simp [budget, Scalar.work, Pointer.work, SignedIndex.work, unitCost]
-  have hc := bound.sound fuel state result he
-  simp [growth]
-  omega
+  have bound : Flow.BoundFrom Flow.noFunctions unitCost n [] program (fun _ => True) (350 * n) := by
+    unfold program
+    refine Flow.linked_cost_le _ _ _ _ _ _ _ ?_
+    apply Flow.BoundFrom.weaken
+    case h =>
+      apply Flow.BoundFrom.atom_seq (env := []) (caps := []) _ _ (by simp [EnvBound])
+      intro s _
+      apply Flow.BoundFrom.atom_seq (env := []) (caps := []) _ _ (by simp [EnvBound])
+      intro _ hs
+      subst_vars
+      apply Flow.BoundFrom.seq (hb := Flow.BoundFrom.atom _ (env := []) (caps := []) (by simp [EnvBound]))
+      apply Flow.BoundFrom.atom_seq (env := []) (caps := []) _ _ (by simp [EnvBound])
+      intro _ hs
+      subst_vars
+      apply Flow.BoundFrom.atom_seq (env := []) (caps := []) _ _ (by simp [EnvBound])
+      intro _ hs
+      subst_vars
+      apply Flow.BoundFrom.seq (hb := Flow.BoundFrom.atom _ (env := []) (caps := []) (by simp [EnvBound]))
+      refine Flow.invoke_cost_le _ _ [] (caps := []) _ _ _ _ (body := {function})
+        _ (calleePre := pre n 0) (bound := recurCost n 0) rfl (by simp [EnvBound]) ?_ ?_
+      · intro _ hs
+        subst_vars
+        simp [pre, key, run, Scalar.eval, Pointer.eval, SignedIndex.eval, State.readLocal_writeLocal_other]
+      · exact walk_bound n n
+    case hle =>
+      simp [recurCost, budget, Scalar.work, Pointer.work, SignedIndex.work, eventWork, unitCost]
+      omega
+  simpa [growth, Nat.mul_comm] using bound fuel state result trivial he
 end {self.module}
 """, encoding="utf-8")
         checked = self.cli("check", self.name)
         self.assertIn("VERIFIED:", checked)
-        self.assertIn("freedom from recursive calls are not established", checked)
+        self.assertIn("including recursive executions", checked)
+        self.assertIn("termination is not established", checked)
 
     def test_proof_preservation_and_failed_generation(self):
         metadata, source = self.sample()

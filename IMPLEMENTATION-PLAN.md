@@ -108,10 +108,14 @@ the restrictions documented in `docs\CONVENTIONS.md`.
 **Step 9 is complete for the supported C17 dialect.** Nonrecursive internal
 calls, callbacks, and marked function values work, including callbacks
 assigned through aliases. Generated proofs reuse callee bounds on both the
-ordinary and deferred-dispatch paths. Recursive execution remains Step 10
-work.
+ordinary and formerly guarded dispatch paths.
 
-Steps 10-14 remain outstanding. The current workflow does not yet implement
+**Step 10 is complete for the supported C17 dialect.** Direct, mutual, and
+indirect recursion use fresh activation frames and have no fixed model-wide
+depth limit. A generated recursive complexity proof checks using a
+smaller-argument bound by induction.
+
+Steps 11-14 remain outstanding. The current workflow does not yet implement
 the full requested C semantics.
 
 ### Decision: clean rewrite, not a salvage project
@@ -237,8 +241,8 @@ fixed-price promise.
 | 6 | Typed scalar expressions, marked locals and the existing size parameter (complete) | Hard | Medium-large | 900-2,000 | Gate A |
 | 7 | Mutable control flow: general loops, switch, break/continue, return (complete for supported slice) | Very hard | Medium-large | 1,100-2,500 | 6 |
 | 8 | Arrays, structs, pointers, typed memory, and marked array elements/fields (complete for supported slice) | Very hard | Medium-large | 1,400-3,200 | 6 |
-| 9 | Functions, call frames, function pointers, and marked parameters/returns (in progress) | Hard | Medium-large | 800-1,800 | 7, 8 |
-| 10 | Recursion semantics and compositional cost-proof support | Very hard | Medium-large | 900-2,400 | 9 |
+| 9 | Functions, call frames, function pointers, and marked parameters/returns (complete for supported dialect) | Hard | Medium-large | 800-1,800 | 7, 8 |
+| 10 | Recursion semantics and compositional cost-proof support (complete for supported dialect) | Very hard | Medium-large | 900-2,400 | 9 |
 | 11 | `double` execution semantics and conversions | Hard-very hard | Medium-large | 600-2,000 | 6, 8 |
 | 12 | Project-provided `malloc` and allocation rules | Hard | Small-medium | 450-1,100 | 8, 9 |
 | 13 | General proof ergonomics and reusable bound rules | Hard | Medium-large | 600-1,600 | 7-12 |
@@ -276,10 +280,9 @@ The revised order retains all requirements:
    across function parameters and returns.
 
 Step 6 is complete for its scalar scope; Steps 7 and 8 are complete for their
-supported slices, and Step 9 remains in progress. Full marked-index
-propagation is complete only after the remaining Step 9 requirements and
-the cross-stage checks pass. Effects involving dereferences, fields, or
-calls are not silently treated as covered by scalar-only Step 6 tests.
+supported slices. Steps 9 and 10 cover marked values across nonrecursive
+and recursive calls, respectively. The cross-stage checks cover memory and
+call effects separately from the scalar-only Step 6 tests.
 
 ## 5. Detailed work and acceptance checks
 
@@ -607,20 +610,12 @@ qualifiers. Refine checks marked annotations separately. The regression
 tests compare C and Lean execution, including callbacks written through an
 alias, and exercise rejection of incompatible marked annotations.
 
-When possible indirect targets form a cycle, generation retries using
-deferred dispatch and per-function active flags. A recursive or reentrant
-execution has no modeled result; the generated program and checker warn
-that successful-execution bounds do not establish termination or freedom from
-recursion. Guard operations add conservative modeled work. The acyclic path
-is unchanged.
+Step 9 used guarded dispatch for possible indirect cycles. Step 10 replaces
+that path with recursive frames and leaves acyclic lowering unchanged.
+Generated caller proofs reuse callee bounds. External calls remain
+unsupported. See `docs\CONVENTIONS.md`.
 
-Generated ordinary and deferred marked-call complexity proofs both pass
-through `refine check`. The deferred proof establishes a separate callee
-table bound by induction on remaining depth and reuses it without expanding
-the table in the caller. Recursive execution is Step 10 work; external calls
-remain unsupported. See `docs\CONVENTIONS.md`.
-
-### Step 10: recursion
+### Step 10: recursion (complete)
 
 Extend the execution semantics and runner to recursive and mutually
 recursive calls without introducing a finite model-wide depth limit.
@@ -634,6 +629,21 @@ describes the program is separate work.
 through the supplied interface, not just a recursive execution test.
 This checks the proof design; it does not add a promise of easy automatic
 proofs for every recursive algorithm.
+
+**Delivered:** The generated finite function table describes bodies, not
+a finite stack. Each invocation gets fresh storage, with pointers to live
+caller objects still valid. The runner supports direct, mutual, and indirect
+recursion, including calls back to the entry function. Cost rules account
+for call overhead, parameter/result copies, and body work. Induction on a
+problem rank supports reusable callee bounds across the table.
+
+**Verified:** C/Lean comparisons exercise mutual recursion with live
+caller-local pointers, repeated recursive calls, and recursive callbacks.
+The indirect-dispatch batch checks sixteen additional forms. A separate
+Lean execution checks recursive marked values beyond 64 bits. The generated
+countdown checks a linear bound through `refine check`, not a termination
+claim. The existing mutable-loop proof still passes through the same CLI
+without changes.
 
 ### Step 11: `double`
 

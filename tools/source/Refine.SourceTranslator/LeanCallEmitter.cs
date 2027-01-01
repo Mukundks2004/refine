@@ -4,9 +4,9 @@ namespace Refine.SourceTranslator;
 
 internal sealed partial class LeanEmitter
 {
-    private sealed class RequiresDeferredCallsException : Exception;
+    private sealed class RequiresRecursiveCallsException : Exception;
     private sealed record FunctionInfo(JsonObject Declaration, JsonObject Body,
-        JsonObject[] Parameters, MemoryObject[] ParameterObjects, MemoryObject? Result,
+        MemoryObject[] ParameterObjects, MemoryObject? Result,
         string Address, CType Signature);
 
     private readonly Dictionary<string, FunctionInfo> functionById = new(StringComparer.Ordinal);
@@ -15,13 +15,10 @@ internal sealed partial class LeanEmitter
     private readonly Dictionary<string, string> functionBodies = new(StringComparer.Ordinal);
     private readonly HashSet<string> compilingFunctions = new(StringComparer.Ordinal);
     private readonly List<string> functionDefinitions = [];
-    private readonly List<FunctionInfo> deferredFunctions = [];
-    private readonly Dictionary<string, int> deferredFunctionIds = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> activeFunctionFlags = new(StringComparer.Ordinal);
+    private readonly List<FunctionInfo> recursiveFunctions = [];
+    private readonly Dictionary<string, int> recursiveFunctionIds = new(StringComparer.Ordinal);
     private readonly HashSet<FunctionInfo> addressTakenFunctions = [];
     private bool inputMayContainFunctionPointers;
-    private bool buildingDeferredFunction;
-    private int indirectCallDepth;
     private FunctionInfo? currentFunction;
 
     private void RegisterFunctions(JsonObject ast)
@@ -52,7 +49,7 @@ internal sealed partial class LeanEmitter
                 var id = Text(parameter, "id");
                 if (!memoryObjects.TryGetValue(id, out var item))
                 {
-                    item = new(MemoryAddress(++memoryAllocation), MemoryTypeOf(parameter));
+                    item = NewMemoryObject(MemoryTypeOf(parameter));
                     memoryObjects.Add(id, item);
                 }
                 objects.Add(item);
@@ -61,17 +58,14 @@ internal sealed partial class LeanEmitter
             if (signature.Kind != CTypeKind.Function || signature.Inner is null)
                 Fail(declaration, "unsupported function signature");
             MemoryObject? result = signature.Inner is { Kind: CTypeKind.Named, Name: "void" } ? null :
-                new(MemoryAddress(++memoryAllocation), MemoryTypeName(CallTypeSpelling(signature.Inner), declaration));
-            var info = new FunctionInfo(declaration, body, parameters, objects.ToArray(), result,
-                MemoryAddress(++memoryAllocation), signature);
+                NewMemoryObject(MemoryTypeName(CallTypeSpelling(signature.Inner), declaration));
+            var info = new FunctionInfo(declaration, body, objects.ToArray(), result,
+                StaticMemoryAddress(++memoryAllocation), signature);
             definitions.Add(Root(declaration), info);
         }
         foreach (var declaration in declarations)
             if (definitions.TryGetValue(Root(declaration), out var info))
                 functionById.Add(Text(declaration, "id"), info);
-        if (useDeferredCalls)
-            foreach (var function in functionById.Values.Distinct())
-                activeFunctionFlags.Add(Text(function.Declaration, "id"), MemoryAddress(++memoryAllocation));
 
         var directReferences = Walk(ast).Where(node => Kind(node) == "CallExpr")
             .Select(node => Kids(node).FirstOrDefault())
@@ -114,25 +108,10 @@ internal sealed partial class LeanEmitter
     private string BuildFunction(FunctionInfo function)
     {
         var id = Text(function.Declaration, "id");
-        if (useDeferredCalls)
-        {
-            if (!deferredFunctionIds.TryGetValue(id, out var index))
-            {
-                index = deferredFunctions.Count;
-                deferredFunctionIds.Add(id, index);
-                deferredFunctions.Add(function);
-            }
-            return buildingDeferredFunction
-                ? $"deferredFunction depth {index}" : $"function_{id}";
-        }
         if (functionBodies.TryGetValue(id, out var existing))
             return existing;
         if (id == Text(report, "entryId") || !compilingFunctions.Add(id))
-        {
-            if (indirectCallDepth > 0)
-                throw new RequiresDeferredCallsException();
-            Fail(function.Declaration, "recursive calls are not supported until Step 10");
-        }
+            throw new RequiresRecursiveCallsException();
         var previous = currentFunction;
         currentFunction = function;
         string body;
@@ -151,37 +130,35 @@ internal sealed partial class LeanEmitter
         return name;
     }
 
-    private void BuildDeferredFunctions()
+    private int RecursiveFunctionId(FunctionInfo function)
     {
-        var bodies = new List<string>();
-        buildingDeferredFunction = true;
-        try
+        var id = Text(function.Declaration, "id");
+        if (!recursiveFunctionIds.TryGetValue(id, out var index))
         {
-            for (var index = 0; index < deferredFunctions.Count; index++)
-            {
-                var function = deferredFunctions[index];
-                currentFunction = function;
-                var body = FlowStatement(function.Body, new([], [Affine.Variable(sizeId)]));
-                bodies.Add($"    | {index} => .seq ({body}) .returnFlow");
-            }
+            index = recursiveFunctions.Count;
+            recursiveFunctionIds.Add(id, index);
+            recursiveFunctions.Add(function);
         }
-        finally
+        return index;
+    }
+
+    private void BuildRecursiveFunctions(string entryBody)
+    {
+        var entries = new List<string>();
+        for (var index = 0; index < recursiveFunctions.Count; index++)
         {
-            currentFunction = null;
-            buildingDeferredFunction = false;
-        }
-        var depth = functionById.Values.Distinct().Count();
-        functionDefinitions.Add(
-            "def deferredFunction : Nat → Nat → Flow\n" +
-            "  | 0, _ => .call .breakFlow\n" +
-            "  | depth + 1, index =>\n" +
-            "    match index with\n" + string.Join("\n", bodies) +
-            "\n    | _ => .call .breakFlow\n");
-        foreach (var function in deferredFunctions)
-        {
+            var function = recursiveFunctions[index];
             var id = Text(function.Declaration, "id");
-            functionDefinitions.Add($"def function_{id} : Flow := deferredFunction {depth} {deferredFunctionIds[id]}\n");
+            var name = $"function_{id}";
+            currentFunction = function;
+            var body = id == Text(report, "entryId") ? entryBody :
+                FlowStatement(function.Body, new([], [Affine.Variable(sizeId)]));
+            functionDefinitions.Add($"def {name} : Flow :=\n  .seq ({body}) .returnFlow\n");
+            entries.Add($"  | {index} => some {name}");
         }
+        currentFunction = null;
+        functionDefinitions.Add(
+            "def functions : Flow.Functions\n" + string.Join("\n", entries) + "\n  | _ => none\n");
     }
 
     private string CopyObject(MemoryObject destination, MemoryObject source)
@@ -254,7 +231,7 @@ internal sealed partial class LeanEmitter
         var test = ScalarExpression(children[0], scope);
         var right = PrepareCalls(children[1], scope);
         var value = ScalarExpression(children[1], scope);
-        var result = new MemoryObject(MemoryAddress(++memoryAllocation), MemoryTypeOf(node));
+        var result = NewMemoryObject(MemoryTypeOf(node));
         right.Add($".atom (.scalarEval (.memoryWrite ({result.Address}) 32 true false " +
             $"(.boolean ({value.Text}))))");
         var skipped = $".atom (.scalarEval (.memoryWrite ({result.Address}) 32 true false " +
@@ -286,7 +263,7 @@ internal sealed partial class LeanEmitter
             (ScalarExpression(children[1], scope).Type.Marked ||
              ScalarExpression(children[2], scope).Type.Marked))
             type = new("scalar", "refine_index", 8, 8, MarkedType);
-        var result = new MemoryObject(MemoryAddress(++memoryAllocation), type);
+        var result = NewMemoryObject(type);
         yes.Add($".atom ({MemoryInitialize(node, type, result.Address, children[1], scope)})");
         no.Add($".atom ({MemoryInitialize(node, type, result.Address, children[2], scope)})");
         steps.Add($".branch ({test.Text}) ({FlowSequence(yes)}) ({FlowSequence(no)})");
@@ -307,7 +284,7 @@ internal sealed partial class LeanEmitter
             return steps;
         }
         var type = MemoryTypeOf(node);
-        var result = new MemoryObject(MemoryAddress(++memoryAllocation), type);
+        var result = NewMemoryObject(type);
         steps.Add($".atom ({MemoryInitialize(node, type, result.Address, children[1], scope)})");
         callResults.Add(Text(node, "id"), result);
         return steps;
@@ -338,7 +315,7 @@ internal sealed partial class LeanEmitter
         }
         if (candidates.Length == 0)
             Fail(node, "call requires a compatible internal function definition");
-        if (candidates.Any(f => f.Parameters.Length != arguments.Length))
+        if (candidates.Any(f => f.ParameterObjects.Length != arguments.Length))
             Fail(node, "call argument count does not match its function");
         if (!directCall)
         {
@@ -370,16 +347,14 @@ internal sealed partial class LeanEmitter
             steps.Add($".atom (.pointerEval ({MemoryPointer(target, scope)}))");
         else
         {
-            targetSlot = new MemoryObject(MemoryAddress(++memoryAllocation),
-                new("functionPointer", targetType, 4, 4));
+            targetSlot = NewMemoryObject(new("functionPointer", targetType, 4, 4));
             steps.Add($".atom (.pointerEval (.write ({targetSlot.Address}) ({MemoryPointer(target, scope)})))");
         }
         var savedArguments = new List<MemoryObject>();
         for (var i = 0; i < arguments.Length; i++)
         {
             steps.AddRange(PrepareCalls(arguments[i], scope));
-            var temporary = new MemoryObject(MemoryAddress(++memoryAllocation),
-                candidates[0].ParameterObjects[i].Type);
+            var temporary = NewMemoryObject(candidates[0].ParameterObjects[i].Type);
             savedArguments.Add(temporary);
             steps.Add($".atom ({MemoryInitialize(arguments[i], temporary.Type, temporary.Address, arguments[i], scope)})");
         }
@@ -387,7 +362,7 @@ internal sealed partial class LeanEmitter
         MemoryObject? savedResult = null;
         if (candidates[0].Result is { } resultObject)
         {
-            savedResult = new(MemoryAddress(++memoryAllocation), resultObject.Type);
+            savedResult = NewMemoryObject(resultObject.Type);
             callResults.Add(Text(node, "id"), savedResult);
         }
         var dispatch = ".call .breakFlow";
@@ -397,41 +372,26 @@ internal sealed partial class LeanEmitter
             Fail(node, "call requires an available internal function reference");
         foreach (var function in dispatchTargets.Reverse())
         {
-            var functionId = Text(function.Declaration, "id");
-            if (useDeferredCalls && functionId == Text(report, "entryId"))
+            string branch;
+            if (useRecursiveCalls)
             {
-                if (directCall)
-                    dispatch = ".call .breakFlow";
-                else if (targetSlot is { } entryTarget)
-                    dispatch = $".branch (.pointerEqual (.read ({entryTarget.Address})) ({function.Address})) " +
-                        $"(.call .breakFlow) ({dispatch})";
-                continue;
+                var binds = savedArguments.Select((argument, i) =>
+                    CopyObject(InCalleeFrame(function.ParameterObjects[i]), argument));
+                var receive = savedResult is not null && function.Result is not null
+                    ? CopyObject(savedResult, InCalleeFrame(function.Result)) : ".skip";
+                branch = $".invoke {RecursiveFunctionId(function)} ({Sequence(binds)}) ({receive})";
             }
-            string name;
-            if (!directCall)
-                indirectCallDepth++;
-            try
+            else
             {
-                name = BuildFunction(function);
+                var name = BuildFunction(function);
+                var invoke = new List<string>();
+                for (var i = 0; i < savedArguments.Count; i++)
+                    invoke.Add($".atom ({CopyObject(function.ParameterObjects[i], savedArguments[i])})");
+                invoke.Add($".call {name}");
+                if (savedResult is not null && function.Result is not null)
+                    invoke.Add($".atom ({CopyObject(savedResult, function.Result)})");
+                branch = FlowSequence(invoke);
             }
-            finally
-            {
-                if (!directCall)
-                    indirectCallDepth--;
-            }
-            var invoke = new List<string>();
-            if (useDeferredCalls)
-                invoke.Add($".atom (.scalarEval (.memoryWrite ({activeFunctionFlags[functionId]}) 32 true false (.const 1)))");
-            for (var i = 0; i < savedArguments.Count; i++)
-                invoke.Add($".atom ({CopyObject(function.ParameterObjects[i], savedArguments[i])})");
-            invoke.Add(useDeferredCalls ? $".callLazy (fun _ => {name})" : $".call {name}");
-            if (useDeferredCalls)
-                invoke.Add($".atom (.scalarEval (.memoryWrite ({activeFunctionFlags[functionId]}) 32 true false (.const 0)))");
-            if (savedResult is not null && function.Result is not null)
-                invoke.Add($".atom ({CopyObject(savedResult, function.Result)})");
-            var branch = FlowSequence(invoke);
-            if (useDeferredCalls)
-                branch = $".branch (.memoryRead ({activeFunctionFlags[functionId]})) (.call .breakFlow) ({branch})";
             if (directCall)
                 dispatch = branch;
             else if (targetSlot is { } savedTarget)

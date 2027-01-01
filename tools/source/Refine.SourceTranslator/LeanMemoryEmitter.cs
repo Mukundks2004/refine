@@ -7,7 +7,7 @@ internal sealed partial class LeanEmitter
 {
     private sealed record MemoryType(string Kind, string Name, int Size, int Alignment,
         ScalarType Scalar = default, string Element = "", int Count = 0);
-    private sealed record MemoryObject(string Address, MemoryType Type);
+    private sealed record MemoryObject(string Address, MemoryType Type, int Site);
     private sealed record MemoryField(int Offset, MemoryType Type);
     private sealed record MemoryRecord(int Size, int Alignment, List<(int Offset, MemoryType Type)> Fields);
 
@@ -22,8 +22,20 @@ internal sealed partial class LeanEmitter
     private bool memorySizeShadowed;
     private bool callMode;
 
-    private static string MemoryAddress(int allocation) =>
+    private static string StaticMemoryAddress(int allocation) =>
         $".address (Address.local {allocation - 1} 0)";
+
+    private string MemoryAddress(int allocation, bool callee = false) => useRecursiveCalls
+        ? $".frameAddress {BoolText(callee)} {allocation - 1} 0" : StaticMemoryAddress(allocation);
+
+    private MemoryObject NewMemoryObject(MemoryType type)
+    {
+        var site = ++memoryAllocation;
+        return new(MemoryAddress(site), type, site);
+    }
+
+    private MemoryObject InCalleeFrame(MemoryObject item) =>
+        item with { Address = MemoryAddress(item.Site, callee: true) };
 
     private string EmitMemoryFlow(JsonObject ast, JsonObject body)
     {
@@ -48,25 +60,19 @@ internal sealed partial class LeanEmitter
                     Fail(node, "shadowed typedef names are not yet supported in memory lowering");
             }
         }
-        var size = new MemoryObject(MemoryAddress(++memoryAllocation),
-            new("scalar", "refine_index", 8, 8, MarkedType));
-        var array = new MemoryObject(MemoryAddress(++memoryAllocation),
-            MemoryTypeOf(Walk(ast).Single(node => Text(node, "id") == arrayId)));
+        var size = NewMemoryObject(new("scalar", "refine_index", 8, 8, MarkedType));
+        var array = NewMemoryObject(MemoryTypeOf(Walk(ast).Single(node => Text(node, "id") == arrayId)));
         memoryObjects.Add(sizeId, size);
         memoryObjects.Add(arrayId, array);
         if (callMode)
             RegisterFunctions(ast);
         var bodyText = FlowStatement(body, new([], [Affine.Variable(sizeId)]));
-        if (useDeferredCalls)
-        {
-            BuildDeferredFunctions();
-            var flags = deferredFunctions.Select(function =>
-                activeFunctionFlags[Text(function.Declaration, "id")]);
-            bodyText = FlowSequence([.. flags.Select(address =>
-                $".atom (.scalarEval (.memoryWrite ({address}) 32 true false (.const 0)))"), bodyText]);
-        }
-        return $".seq (.atom (.scalarEval (.memoryWrite ({size.Address}) 0 true true (.index .size)))) " +
+        var entry = $".seq (.atom (.scalarEval (.memoryWrite ({size.Address}) 0 true true (.index .size)))) " +
             $"(.seq (.atom (.pointerEval (.write ({array.Address}) (.address (Address.mk 0 0))))) ({bodyText}))";
+        if (!useRecursiveCalls)
+            return entry;
+        BuildRecursiveFunctions(bodyText);
+        return $".linked functions {memoryAllocation} ({entry})";
     }
 
     private MemoryType MemoryTypeOf(JsonObject node)
@@ -370,15 +376,15 @@ internal sealed partial class LeanEmitter
     private string MemoryDeclare(JsonObject node, Scope scope)
     {
         var type = MemoryTypeOf(node);
-        var address = MemoryAddress(++memoryAllocation);
-        memoryObjects.Add(Text(node, "id"), new(address, type));
+        var item = NewMemoryObject(type);
+        memoryObjects.Add(Text(node, "id"), item);
         var initial = Kids(node);
         if (initial.Length == 0)
             return type.Count < 0
                 ? $".seq (.scalarEval (.memoryRead ({memoryObjects[sizeId].Address}))) " +
                     "(.account [.localWrite] .skip)"
                 : ".account [.localWrite] .skip";
-        return MemoryInitialize(node, type, address, initial.Single(), scope);
+        return MemoryInitialize(node, type, item.Address, initial.Single(), scope);
     }
 
     private string MemoryInitialize(JsonObject site, MemoryType type, string address,

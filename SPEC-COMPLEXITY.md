@@ -450,15 +450,15 @@ not make a fixed-width C length unbounded.
   documented in `docs\CONVENTIONS.md`.
 - Step 9 supports nonrecursive internal direct and indirect calls, including
   marked arguments and returns, callbacks, and struct values, for the
-  documented dialect; both ordinary and deferred generated proofs can reuse
-  callee bounds. Possible indirect cycles use deferred dispatch with
-  runtime guards; successful-execution bounds do not establish termination or
-  freedom from recursion. Recursive and external calls remain unsupported.
-- The broader C requirements remain later work. The bounded lowering is not evidence
-  that the full proposed language already works.
-
-This is a verified automatic bounded-loop translation/proof milestone,
-not the complete workflow and language described in Sections 1 and 3.
+  documented dialect. Generated proofs can reuse callee bounds.
+- Step 10 supports recursive and mutually recursive internal calls, including
+  recursion through function pointers, with fresh activation frames and no
+  fixed model-wide depth limit. The recursive countdown workflow proves a
+  linear bound by induction on its marked argument. Successful-execution
+  bounds still do not establish termination. External calls remain unsupported.
+- The verified workflow now extends beyond the original bounded-loop
+  milestone, but does not yet cover the full language described in
+  Sections 1 and 3.
 
 ## 7. Feasibility of the full goal
 

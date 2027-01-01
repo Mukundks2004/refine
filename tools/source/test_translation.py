@@ -882,14 +882,78 @@ def initial : State := { mem := fun _ => 5, locals := fun _ => 0 }
                     self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
                     self.compare_c(cases, [source], directory)
 
-    def test_recursive_calls_are_rejected(self):
-        with tempfile.TemporaryDirectory(prefix="refine-call-reject-") as directory:
-            metadata, _ = self.make_input(
-                directory, "typedef long long refine_index;\n"
-                "refine_index recurse(refine_index x) { return x ? recurse(x-1) : 0; }\n"
-                "void sample(unsigned *values, refine_index n) { values[0] = (unsigned)recurse(n); }\n",
+    def test_recursive_frames_match_c(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+struct Result { refine_index total; unsigned *out; };
+struct Result odd(refine_index k, refine_index *parent, unsigned *out);
+struct Result even(refine_index k, refine_index *parent, unsigned *out) {
+  refine_index local = k + 2;
+  *parent += 2;
+  struct Result r = {0, out};
+  if (k > 0) r = odd(k - 1, &local, out);
+  r.total += local;
+  return r;
+}
+struct Result odd(refine_index k, refine_index *parent, unsigned *out) {
+  refine_index local = k + 2;
+  *parent += 3;
+  struct Result r = {0, out};
+  if (k > 0) r = even(k - 1, &local, out);
+  r.total += local;
+  return r;
+}
+refine_index twice(refine_index k, refine_index x) {
+  if (k <= 0) return x;
+  return twice(k - 1, x) + twice(k - 1, x);
+}
+void sample(unsigned *values, refine_index n) {
+  if (values[0] == 99u) {
+    values[0] = twice(3, -n) < -n;
+    return;
+  }
+  if (n > 2) sample(values, n - 1);
+  refine_index root = 0;
+  struct Result result = even(n, &root, values);
+  *result.out += (unsigned)(result.total + root);
+  values[1] = (unsigned)(twice(3, -n) + 8*n + 1);
+}
+"""
+        def total(n):
+            return sum(k + 2 for k in range(n + 1)) + 2 + 3 * ((n + 1) // 2) + 2 * (n // 2)
+
+        with tempfile.TemporaryDirectory(prefix="refine-recursive-frames-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            generated = self.emit(metadata)
+            self.assertIn(".linked functions", generated)
+            cases = [{"entry": "sample", "input": [0] * n, "cost": 0,
+                      "output": [sum(total(i) for i in range(2, n + 1)), 1] + [0] * (n - 2)}
+                     for n in (2, 4, 9)]
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
+def observed (n fuel : Nat) :=
+  (Flow.execute unitCost n [] fuel program initial).map
+    (fun r => ((r.state.mem 0).toNat, (r.state.mem 1).toNat))
+""" + "\n".join(
+                f"#eval observed {len(case['input'])} 300 == some ({case['output'][0]}, 1)"
+                for case in cases
+            ) + """
+#eval (observed 9 4).isNone
+#eval observed 9 600 == observed 9 300
+#eval ((Flow.execute unitCost (2 ^ 70) [] 300 program
+  { initial with mem := fun _ => 99 }).map (fun r => (r.state.mem 0).toNat)) == some 1
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
             )
-            self.assertIn("recursive calls", self.emit(metadata, expected=1))
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(checked.stdout.splitlines(), ["true"] * (len(cases) + 3))
+            self.compare_c(cases, [source], directory)
 
     def test_nonrecursive_wrapper_is_not_an_indirect_target(self):
         lake, node = shutil.which("lake"), shutil.which("node")
@@ -1047,7 +1111,7 @@ def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
             self.compare_c([{"entry": "sample", "input": [0, 0, 0], "output": [4, 8, 9], "cost": 0}],
                            [source], directory)
 
-    def test_deferred_callback_dispatch_and_recursive_guard(self):
+    def test_recursive_callback_dispatch(self):
         lake, node = shutil.which("lake"), shutil.which("node")
         if not (lake and node):
             self.skipTest("Execution integration requires Lake and Node.js")
@@ -1072,7 +1136,7 @@ void sample(unsigned *values, refine_index n) {
     (unsigned)(safe((int)n) + safe((int)n + 1));
 }
 """
-        with tempfile.TemporaryDirectory(prefix="refine-deferred-call-") as directory:
+        with tempfile.TemporaryDirectory(prefix="refine-recursive-callback-") as directory:
             metadata, source = self.make_input(directory, source_text)
             script = Path(directory) / "Generated.lean"
             script.write_text(self.emit(metadata) + """
@@ -1081,7 +1145,8 @@ def initial (value : BitVec 32) : State :=
   { mem := fun i => if i = 0 then value else 0, locals := fun _ => 0 }
 #eval ((Flow.execute unitCost 1 [] 1024 program (initial 0)).map
   (fun r => (r.state.mem 0).toNat)) == some 5
-#eval (Flow.execute unitCost 1 [] 1024 program (initial 1)).isNone
+#eval ((Flow.execute unitCost 1 [] 1024 program (initial 1)).map
+  (fun r => (r.state.mem 0).toNat)) == some 0
 """, encoding="utf-8")
             checked = subprocess.run(
                 [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
@@ -1089,10 +1154,11 @@ def initial (value : BitVec 32) : State :=
             )
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
             self.assertEqual(checked.stdout.splitlines(), ["true", "true"])
-            self.compare_c([{"entry": "sample", "input": [0], "output": [5], "cost": 0}],
+            self.compare_c([{"entry": "sample", "input": [0], "output": [5], "cost": 0},
+                            {"entry": "sample", "input": [1], "output": [0], "cost": 0}],
                            [source], directory)
 
-    def test_indirect_recursion_is_guarded(self):
+    def test_indirect_recursion_executes(self):
         lake = shutil.which("lake")
         if not lake:
             self.skipTest("Execution integration requires Lake")
@@ -1307,7 +1373,7 @@ void sample(unsigned *values, refine_index n) {
                 with self.subTest(source=source):
                     metadata, _ = self.make_input(directory, source)
                     generated = self.emit(metadata)
-                    self.assertIn("recursive or reentrant executions are unsupported", generated)
+                    self.assertIn(".linked functions", generated)
                     namespace = f"Refine.Generated.Recursive{index}"
                     generated = generated.replace("import Refine\n", "")
                     generated = generated.replace("Refine.Generated.F_sample", namespace)
@@ -1315,7 +1381,8 @@ void sample(unsigned *values, refine_index n) {
                     checks.append(
                         f"((Flow.execute unitCost 0 [] 1024 {namespace}.program initial).map "
                         f"(fun r => (r.state.mem 0).toNat) == some 0) && "
-                        f"(Flow.execute unitCost 2 [] 1024 {namespace}.program initial).isNone"
+                        f"((Flow.execute unitCost 2 [] 1024 {namespace}.program initial).map "
+                        f"(fun r => (r.state.mem 0).toNat) == some 0)"
                     )
             script = Path(directory) / "Generated.lean"
             script.write_text("import Refine\n" + "\n".join(modules) + """

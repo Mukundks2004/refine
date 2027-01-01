@@ -126,7 +126,7 @@ def Scalar.work (model : CostModel) (n : Nat) : Scalar → Nat
     left.work model n + right.work model n + model.charge n .indexSub
 
 def Pointer.work (model : CostModel) (n : Nat) : Pointer → Nat
-  | .null | .address _ => model.charge n .indexConst
+  | .null | .address _ | .frameAddress .. => model.charge n .indexConst
   | .read address => address.work model n + model.charge n .load
   | .write address value =>
     address.work model n + value.work model n + model.charge n .store

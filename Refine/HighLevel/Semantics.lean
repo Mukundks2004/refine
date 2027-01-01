@@ -102,13 +102,44 @@ def State.writeMemory (state : State) (address : Address) (value : MemoryValue) 
     | _ => state
   else { state with heap := state.heap.write address value }
 
+@[simp] theorem State.readLocal_writeLocal_same (state : State) (site : Nat) (offset : Int)
+    (value : MemoryValue) :
+    (state.writeMemory (Address.local site offset) value).readMemory (Address.local site offset) =
+      value := by
+  simp [State.writeMemory, State.readMemory, Address.local, Memory.read_write_same]
+
+@[simp] theorem State.frames_writeMemory (state : State) (address : Address) (value : MemoryValue) :
+    (state.writeMemory address value).frames = state.frames := by
+  unfold State.writeMemory
+  split
+  · split <;> rfl
+  · rfl
+
+theorem State.readLocal_writeLocal_other (state : State) (site other : Nat) (offset off : Int)
+    (value : MemoryValue) (hne : other ≠ site) :
+    (state.writeMemory (Address.local site offset) value).readMemory (Address.local other off) =
+      state.readMemory (Address.local other off) := by
+  have haddr : Address.local other off ≠ Address.local site offset := by
+    intro h
+    have eq := congrArg Address.allocation h
+    simp [Address.local] at eq
+    omega
+  have nonzero (s : Nat) (o : Int) : (Address.local s o).allocation ≠ 0 := by
+    simp [Address.local]
+  simp [State.writeMemory, State.readMemory, nonzero, Memory.read_write_other, haddr]
+
 def MemoryValue.scalar : MemoryValue → Int
   | .integer _ _ value | .index value => value
   | _ => 0
 
+@[simp] theorem MemoryValue.scalar_index (value : Int) : (MemoryValue.index value).scalar = value := rfl
+
 def MemoryValue.address : MemoryValue → Option Address
   | .pointer address => address
   | _ => none
+
+@[simp] theorem State.frames_readMemory_irrel (state : State) (frames : Frames) (address : Address) :
+    ({ state with frames := frames }).readMemory address = state.readMemory address := rfl
 
 mutual
 
@@ -223,6 +254,8 @@ def Scalar.eval (n : Nat) (env : List Nat) : Scalar → State → State × Int
 def Pointer.eval (n : Nat) (env : List Nat) : Pointer → State → State × Option Address
   | .null, s => (s, none)
   | .address address, s => (s, some address)
+  | .frameAddress callee site offset, s =>
+    (s, some (Address.local ((if callee then s.frames.callee else s.frames.base) + site) offset))
   | .read address, s =>
     let result := address.eval n env s
     (result.1, result.2.bind (fun a => (result.1.readMemory a).address))

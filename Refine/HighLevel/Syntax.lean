@@ -7,6 +7,12 @@ and range bounds are evaluated once. This is not the full marked-Int C model.
 
 namespace Refine.HighLevel
 
+structure Frames where
+  base : Nat := 0
+  callee : Nat := 0
+  next : Nat := 0
+  stride : Nat := 0
+
 structure State where
   mem : Nat → BitVec 32
   locals : Nat → BitVec 32
@@ -14,6 +20,7 @@ structure State where
   scalars : Nat → Int := fun _ => 0
   heap : Memory := {}
   inputIsWord : Bool := true
+  frames : Frames := {}
 
 inductive Primitive where
   | indexConst | indexRead | indexAdd | indexSub | indexLt | conversion
@@ -115,6 +122,7 @@ deriving Repr
 inductive Pointer where
   | null : Pointer
   | address : Address → Pointer
+  | frameAddress : (callee : Bool) → (site : Nat) → (offset : Int) → Pointer
   | read : Pointer → Pointer
   | write : Pointer → Pointer → Pointer
   | advance : Pointer → Scalar → Int → Pointer

@@ -81,7 +81,7 @@ python -B tools\feasibility\test_feasibility.py FeasibilityTests.test_reusable_c
 The test checks proof axioms, primitive/branch/loop costs, and exact
 output/cost agreement with the preserved experiment. The initial range
 indices are nonnegative naturals; marked scalar locals use `Int`. General
-control, typed memory, and nonrecursive internal calls are supported for the
+control, typed memory, and internal calls are supported for the
 documented slice. See
 `docs\CONVENTIONS.md` for the library and cost-policy boundaries.
 
@@ -129,14 +129,13 @@ and a separate general-control path for mutable loops, switch and control
 transfers. Typed-memory lowering supports mutable array indices, named
 structs, pointers, aliases, and marked array elements and fields. Cross-type
 pointer casts and byte reinterpretation of marked values are rejected.
-Nonrecursive internal calls, callbacks, and marked arguments/returns are
-supported in the documented C17 dialect. Possible indirect cycles use
-deferred dispatch and runtime guards:
-recursive or reentrant executions have no modeled result, and checked bounds
-do not establish termination or freedom from recursion. Recursive and external
-calls are not yet supported.
-Signed expressions
-are normalized as a whole before converting to the nonnegative DSL.
+Internal calls, callbacks, direct and mutual recursion, and marked
+arguments/returns are supported in the documented C17 dialect. Recursive
+calls get fresh frames and are not capped by a fixed depth in the model.
+Lean supplies recurrence-based cost rules; a checked bound does not by
+itself establish termination. External calls are not supported.
+Signed expressions are normalized as a whole before converting to the
+nonnegative DSL.
 Explicit operation events conservatively charge source work removed by
 normalization; these are not exact C instruction counts.
 

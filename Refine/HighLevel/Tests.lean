@@ -214,6 +214,8 @@ def checkReference : IO Unit := do
 #print axioms Flow.loop_unconditional_cost_le
 #print axioms Flow.seq_cost_le
 #print axioms Flow.call_cost_le
+#print axioms Flow.invoke_cost_le
+#print axioms Flow.recurrence_cost_le
 #print axioms Flow.CostBound.sound
 #print axioms Flow.atom_complexity_iff
 #print axioms Flow.execute_more

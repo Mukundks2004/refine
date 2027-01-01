@@ -285,21 +285,22 @@ struct and typedef names in memory lowering are also rejected.
 
 Function lowering supports internal direct calls and indirect calls through
 compatible function pointers, including pointers in structs, and scalar,
-pointer, and struct arguments and returns. Each nonrecursive function has
-distinct parameter, result, and local allocation sites. Sites are reused
-after a call returns; this is sound for nonrecursive executions with
-well-defined C lifetimes, not a general recursive stack implementation.
+pointer, and struct arguments and returns. Acyclic call graphs use distinct
+allocation sites per function, which can be reused after return. Potentially
+cyclic call graphs use a finite table of function bodies and fresh,
+frame-relative storage for each invocation, including parameters, locals,
+temporaries, and results. Pointers into live caller frames keep their
+original addresses. Pointers to expired automatic storage are outside the
+well-defined C contract; the model does not check lifetimes.
 Function identities are distinct abstract pointer values. Indirect dispatch
 requires a valid internal target; a function pointer in a supplied heap must
 use that generated target's identity, not an external-object address.
 Generated identities may change when the source changes.
-External and variadic calls are unsupported. Directly detected recursion
-can be rejected during translation. When a possible indirect cycle prevents
-ordinary generation, deferred dispatch uses active-function guards; an
-actual recursive or reentrant call has no modeled result. The checker reports
-bounds only for successful modeled executions and does not establish
-termination or freedom from recursion. Guard tests and flag writes add
-conservative modeled work. When the input array has scalar elements, dispatch
+External and variadic calls are unsupported. Direct, mutual, and indirect
+recursion use the same frame mechanism. Evaluation fuel can be increased
+without a fixed model-wide call-depth limit and is not charged as work.
+The checker bounds successful modeled executions and does not establish
+termination. When the input array has scalar elements, dispatch
 only includes functions whose addresses are taken in the source; for
 structured inputs it also includes possible supplied targets. Incompatible
 marked annotations among compatible targets are rejected. Signature matching
@@ -314,10 +315,12 @@ short-circuiting and comma sequencing preserved. Parameter binding, return
 values, aggregate copies, call/return overhead, and the callee body contribute
 to modeled work. `Flow.call_cost_le` and `Flow.CostBound` allow a caller's
 proof to reuse a proved callee bound without unfolding its execution.
-Deferred calls additionally have `Flow.callLazy_cost_le` and
-`Flow.CostBound.callLazy`. A generated deferred-dispatch proof bounds the
-table by induction on remaining depth, then applies that bound in the
-caller without unfolding the table there.
+For recursive calls, `Flow.invoke_cost_le` accounts for argument binding,
+body work, result copying, and call overhead. `Flow.recurrence_cost_le`
+lets a proof assume bounds for any table target at strictly smaller
+problem ranks, so it supports direct recursion, mutual recursion, and
+multiple recursive calls without unrolling the interpreter. The rank is
+chosen by the proof and is independent of evaluator fuel.
 
 The compiler JSON parser accepts AST nesting up to 512 levels; deeper input
 is rejected. The original compact u32/range path is retained for previously
@@ -429,8 +432,9 @@ every successful execution at every fuel, uniformly over states and sizes.
 It does not establish termination. `Flow.loop_cost_le` supplies an invariant
 and decreasing-rank rule for loops whose body and step complete normally.
 `Flow.loop_control_cost_le` also handles loop control transfers, and
-`Flow.loop_unconditional_cost_le` covers loops without a test. The
-`Flow.execute_more` and `Flow.execute_deterministic` theorems establish
+`Flow.loop_unconditional_cost_le` covers loops without a test. Their
+`_withFunctions` variants apply the same rules under a linked function table.
+The `Flow.execute_more` and `Flow.execute_deterministic` theorems establish
 fuel stability and uniqueness of successful results, and
 `Flow.atom_complexity_iff` connects the existing bounded DSL to `Flow`.
 
