@@ -18,13 +18,15 @@ internal sealed partial class LeanEmitter
     private readonly List<FunctionInfo> recursiveFunctions = [];
     private readonly Dictionary<string, int> recursiveFunctionIds = new(StringComparer.Ordinal);
     private readonly HashSet<FunctionInfo> addressTakenFunctions = [];
+    private readonly Dictionary<string, string> runtimeFunctions = new(StringComparer.Ordinal);
     private bool inputMayContainFunctionPointers;
     private FunctionInfo? currentFunction;
 
     private void RegisterFunctions(JsonObject ast)
     {
         var declarations = Kids(ast).Where(node => Kind(node) == "FunctionDecl").ToArray();
-        var byId = declarations.ToDictionary(node => Text(node, "id"), StringComparer.Ordinal);
+        var byId = Walk(ast).Where(node => Kind(node) == "FunctionDecl")
+            .ToDictionary(node => Text(node, "id"), StringComparer.Ordinal);
         string Root(JsonObject node)
         {
             var previous = Text(node, "previousDecl");
@@ -37,6 +39,15 @@ internal sealed partial class LeanEmitter
         }
 
         var definitions = new Dictionary<string, FunctionInfo>(StringComparer.Ordinal);
+        foreach (var (id, declaration) in byId)
+        {
+            var runtime = Text(byId[Root(declaration)], "runtimeFunction");
+            if (runtime.Length == 0)
+                continue;
+            if (Kids(declaration).Any(node => Kind(node) == "CompoundStmt"))
+                Fail(declaration, $"the project allocation function '{runtime}' cannot be redefined");
+            runtimeFunctions.Add(id, runtime);
+        }
         foreach (var declaration in declarations)
         {
             var body = Kids(declaration).SingleOrDefault(node => Kind(node) == "CompoundStmt");
@@ -67,14 +78,15 @@ internal sealed partial class LeanEmitter
             if (definitions.TryGetValue(Root(declaration), out var info))
                 functionById.Add(Text(declaration, "id"), info);
 
-        var directReferences = Walk(ast).Where(node => Kind(node) == "CallExpr")
+        var evaluated = WalkEvaluated(ast).ToArray();
+        var directReferences = evaluated.Where(node => Kind(node) == "CallExpr")
             .Select(node => Kids(node).FirstOrDefault())
             .Where(node => node is not null && Kind(node) == "ImplicitCastExpr" &&
                 Text(node, "castKind") == "FunctionToPointerDecay")
             .Select(node => Bare(Kids(node!).Single()))
             .Where(node => Kind(node) == "DeclRefExpr")
             .Select(node => Text(node, "id")).ToHashSet(StringComparer.Ordinal);
-        foreach (var node in Walk(ast).Where(node => Kind(node) == "DeclRefExpr" &&
+        foreach (var node in evaluated.Where(node => Kind(node) == "DeclRefExpr" &&
             !directReferences.Contains(Text(node, "id"))))
             if (functionById.TryGetValue(Reference(node), out var function))
                 addressTakenFunctions.Add(function);
@@ -92,6 +104,8 @@ internal sealed partial class LeanEmitter
     private string FunctionAddress(JsonObject node)
     {
         var id = Reference(node);
+        if (runtimeFunctions.TryGetValue(id, out var runtime))
+            Fail(node, $"the project allocation function '{runtime}' requires a direct call");
         if (!functionById.TryGetValue(id, out var function))
             Fail(node, "function must have an internal definition");
         return function.Address;
@@ -208,19 +222,19 @@ internal sealed partial class LeanEmitter
 
     private List<string> PrepareCalls(JsonObject node, Scope scope)
     {
-        if (!Walk(node).Any(item => Kind(item) == "CallExpr"))
+        if (!HasEvaluatedCall(node))
             return [];
         if (Kind(node) == "CallExpr")
             return PrepareCall(node, scope);
         var children = Kids(node);
         if (Kind(node) == "BinaryOperator" && (Text(node, "opcode") is "&&" or "||") &&
-            children.Skip(1).Any(child => Walk(child).Any(item => Kind(item) == "CallExpr")))
+            children.Skip(1).Any(HasEvaluatedCall))
             return PrepareLogicalCalls(node, children, scope);
         if (Kind(node) == "ConditionalOperator" &&
-            children.Skip(1).Any(child => Walk(child).Any(item => Kind(item) == "CallExpr")))
+            children.Skip(1).Any(HasEvaluatedCall))
             return PrepareConditionalCalls(node, children, scope);
         if (Kind(node) == "BinaryOperator" && Text(node, "opcode") == "," &&
-            children.Any(child => Walk(child).Any(item => Kind(item) == "CallExpr")))
+            children.Any(HasEvaluatedCall))
             return PrepareSequenceCalls(node, children, scope);
         return children.SelectMany(child => PrepareCalls(child, scope)).ToList();
     }
@@ -299,6 +313,8 @@ internal sealed partial class LeanEmitter
         var arguments = children.Skip(1).ToArray();
         var targetType = Text(target["type"] as JsonObject, "qualType");
         var directId = DirectCallId(target);
+        if (runtimeFunctions.TryGetValue(directId, out var runtime))
+            return PrepareAllocationCall(node, runtime, arguments, scope);
         var directCall = functionById.TryGetValue(directId, out var direct);
         CType? indirectSignature = null;
         FunctionInfo[] candidates;
@@ -399,6 +415,54 @@ internal sealed partial class LeanEmitter
                     $"({branch}) ({dispatch})";
         }
         steps.Add(dispatch);
+        return steps;
+    }
+
+    private static bool HasEvaluatedCall(JsonObject node) =>
+        WalkEvaluated(node).Any(item => Kind(item) == "CallExpr");
+
+    private static IEnumerable<JsonObject> WalkEvaluated(JsonObject node)
+    {
+        yield return node;
+        if (Kind(node) == "UnaryExprOrTypeTraitExpr")
+            yield break;
+        foreach (var child in Kids(node))
+            foreach (var descendant in WalkEvaluated(child))
+                yield return descendant;
+    }
+
+    private bool IsAllocationCall(JsonObject node)
+    {
+        node = Bare(node);
+        return Kind(node) == "CallExpr" && Kids(node).FirstOrDefault() is { } target &&
+            runtimeFunctions.TryGetValue(DirectCallId(target), out var runtime) && runtime == "malloc";
+    }
+
+    private List<string> PrepareAllocationCall(JsonObject node, string runtime, JsonObject[] arguments,
+        Scope scope)
+    {
+        if (arguments.Length != 1)
+            Fail(node, $"'{runtime}' requires exactly one argument");
+        var argument = arguments[0];
+        var steps = PrepareCalls(argument, scope);
+        if (runtime == "malloc")
+        {
+            var result = NewMemoryObject(MemoryTypeOf(node));
+            var size = ScalarExpression(argument, scope);
+            steps.Add($".atom (.pointerEval (.write ({result.Address}) (.allocate ({size.Text}))))");
+            callResults.Add(Text(node, "id"), result);
+        }
+        else
+        {
+            var bare = Bare(argument);
+            if (Text(bare, "castKind") == "BitCast" && MemoryTypeOf(bare) is { Kind: "pointer", Element: "void" })
+            {
+                argument = Kids(bare).Single();
+                if (MemoryTypeOf(argument).Kind != "pointer")
+                    Fail(argument, "'free' requires a data pointer");
+            }
+            steps.Add($".atom (.deallocate ({MemoryPointer(argument, scope)}))");
+        }
         return steps;
     }
 }

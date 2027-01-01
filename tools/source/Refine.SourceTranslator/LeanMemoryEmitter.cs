@@ -39,7 +39,7 @@ internal sealed partial class LeanEmitter
 
     private string EmitMemoryFlow(JsonObject ast, JsonObject body)
     {
-        callMode = Walk(ast).Any(node => Kind(node) == "CallExpr");
+        callMode = HasEvaluatedCall(ast);
         memorySizeName = Text(Walk(ast).Single(node => Text(node, "id") == sizeId), "name");
         memorySizeShadowed = Walk(body).Any(node =>
             Kind(node) == "VarDecl" && Text(node, "name") == memorySizeName);
@@ -243,6 +243,8 @@ internal sealed partial class LeanEmitter
                 "NullToPointer" => ".null",
                 "LValueToRValue" => $".read ({MemoryLValue(children.Single(), scope)})",
                 "NoOp" => MemoryPointer(children.Single(), scope),
+                "BitCast" when MemoryTypeOf(node).Kind == "pointer" && IsAllocationCall(children.Single()) =>
+                    MemoryPointer(children.Single(), scope),
                 _ => UnsupportedPointer(node),
             };
         }
@@ -250,6 +252,9 @@ internal sealed partial class LeanEmitter
         {
             if (Text(node, "castKind") == "NullToPointer")
                 return ".null";
+            if (Text(node, "castKind") == "BitCast" && MemoryTypeOf(node).Kind == "pointer" &&
+                IsAllocationCall(children.Single()))
+                return MemoryPointer(children.Single(), scope);
             if (MemoryTypeOf(node).Name != MemoryTypeOf(children.Single()).Name)
                 Fail(node, "cross-type pointer casts are not supported");
             return MemoryPointer(children.Single(), scope);

@@ -111,6 +111,8 @@ and store per cell.
 The configured input array begins at `Address.input 0 0`; other externally
 supplied objects use distinct `Address.input` identities. Generated local
 objects use `Address.local` identities, disjoint from every input identity.
+Dynamic blocks use a third, disjoint namespace, `Address.allocated`.
+Use these constructors rather than depending on raw allocation numbers.
 One local allocation site may be reused on repeated entry to its scope; valid
 executions must respect C object lifetimes and must not read uninitialized
 storage. The interpreter does not dynamically enforce lifetime, bounds,
@@ -235,7 +237,8 @@ first workflow, including named structs, fields, and calls. It inspects the enti
 input translation unit, not just the selected entry body. Unsupported node
 kinds are reported with source locations rather than skipped.
 Globals, static/extern locals, variadic and volatile forms,
-and declarations from included files are also currently rejected.
+and declarations from included files other than Refine's allocator header
+are also currently rejected.
 Ordinary macros in the single source file retain their locations.
 
 These are temporary implementation boundaries, not removals from the
@@ -317,7 +320,7 @@ Function identities are distinct abstract pointer values. Indirect dispatch
 requires a valid internal target; a function pointer in a supplied heap must
 use that generated target's identity, not an external-object address.
 Generated identities may change when the source changes.
-External and variadic calls are unsupported. Direct, mutual, and indirect
+Arbitrary external calls and variadic calls are unsupported. Direct, mutual, and indirect
 recursion use the same frame mechanism. Evaluation fuel can be increased
 without a fixed model-wide call-depth limit and is not charged as work.
 The checker bounds successful modeled executions and does not establish
@@ -342,6 +345,39 @@ lets a proof assume bounds for any table target at strictly smaller
 problem ranks, so it supports direct recursion, mutual recursion, and
 multiple recursive calls without unrolling the interpreter. The rank is
 chosen by the proof and is independent of evaluator fuel.
+
+### Dynamic allocation
+
+Include `refine_alloc.h` to use Refine's direct `malloc(size_t)` and
+`free(void *)` calls. The translator finds the project header in `include`;
+for a separate C build, add that directory to its include path and link a
+concrete allocator. `size_t` is the target's unsigned 32-bit byte count.
+`sizeof(type)` and `sizeof expression` are available for supported,
+fixed-size types, using the target layout without evaluating the operand.
+A typical declaration is `struct Node *p = malloc(count * sizeof *p);`.
+An explicit cast of a fresh `malloc` result to an object pointer also
+works. This does not enable general `void *`-mediated type changes or
+calling the allocator through a function pointer.
+
+The model assumes that valid requests succeed. It records the requested byte
+count and returns a fresh, nonnull pointer, even for a zero-byte reservation
+that cannot be dereferenced. Ordinary size arithmetic follows C conversions;
+marked arithmetic can supply a nonnegative byte count beyond machine width.
+Reservation does not initialize or copy cells. Reads need an in-bounds,
+appropriately typed cell initialized by the program. Metadata is separate
+from user cells and is not available to C expressions.
+
+`free` releases a live block when passed its original base pointer;
+`free(0)` does nothing. Released identities are not reused. Invalid frees,
+use after free, and bounds/initialization violations are outside the
+well-behaved-input contract, not dynamically diagnosed. The no-leak
+assumption requires a successful run to release each block it allocated
+before returning; Refine does not prove this automatically.
+
+Reservation and release each charge one primitive event in the unit-cost
+model, separate from their argument work and from any cell reads, writes,
+or copies. This is not a bound on a C runtime allocator. `calloc` and
+`realloc` are not supported.
 
 The compiler JSON parser accepts AST nesting up to 512 levels; deeper input
 is rejected. The original compact u32/range path is retained for previously

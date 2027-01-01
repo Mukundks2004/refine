@@ -191,6 +191,26 @@ def indexPriced : CostModel where
 #guard Scalar.work indexPriced 0 (.indexBinary .add (.index .size) (.const 1)) == 9
 #guard Scalar.work indexPriced 0 (.binary .add (.const 1) (.const 1)) == 3
 
+private def checkAllocation : Bool :=
+  let external := Address.input 1 0
+  let initial := zeroState.writeMemory external (.index 7)
+  let reserve : Cmd := .pointerEval (.allocate (.indexBinary .mul (.index .size) (.const 4)))
+  let (reserved, work) := run unitCost (2 ^ 70) [] reserve initial
+  let address := Address.allocated 0
+  let written := reserved.writeMemory (address.advance 4) (.integer 32 false 42)
+  let (released, releaseWork) := run unitCost 0 [] (.deallocate (.address address)) written
+  let (next, nextAddress) := released.allocate 0
+  decide (reserved.allocations.liveSize address.allocation = some (4 * 2 ^ 70) ∧
+    reserved.readMemory (address.advance 4) = .uninitialized ∧
+    work = (run unitCost 0 [] reserve initial).2 ∧
+    written.readMemory (address.advance 4) = .integer 32 false 42 ∧
+    releaseWork = 2 ∧ released.allocations.liveSize address.allocation = none ∧
+    released.readMemory (address.advance 4) = .uninitialized ∧
+    nextAddress ≠ address ∧ next.allocations.liveSize nextAddress.allocation = some 0 ∧
+    next.readMemory external = .index 7)
+
+#guard checkAllocation
+
 def checkReference : IO Unit := do
   let programs :=
     [("bubble_sort", bubbleSort, Refine.Feasibility.bubbleSort),

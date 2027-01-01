@@ -12,6 +12,7 @@ internal sealed class SourceTree
         "CompoundAssignOperator", "UnaryOperator", "IntegerLiteral", "FloatingLiteral", "CharacterLiteral", "DeclRefExpr",
         "ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ArraySubscriptExpr", "MemberExpr",
         "InitListExpr", "ImplicitValueInitExpr", "CallExpr",
+        "UnaryExprOrTypeTraitExpr",
         "ConditionalOperator", "WhileStmt", "DoStmt", "SwitchStmt", "CaseStmt",
         "DefaultStmt", "BreakStmt", "ContinueStmt", "ReturnStmt", "ConstantExpr",
     ];
@@ -23,8 +24,9 @@ internal sealed class SourceTree
     private readonly Dictionary<string, string> stableIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonObject> declarations = new(StringComparer.Ordinal);
     private readonly JsonObject ast;
+    public bool UsesAllocationHeader { get; private set; }
 
-    public SourceTree(string source, JsonObject ast)
+    public SourceTree(string source, JsonObject ast, string? allocationHeader)
     {
         this.source = source;
         bytes = File.ReadAllBytes(source);
@@ -40,6 +42,7 @@ internal sealed class SourceTree
                 children.RemoveAt(i);
         NormalizeInitializers(ast);
         RewriteIds(ast);
+        MarkAllocationDeclarations(children, allocationHeader);
         Visit(ast, Text(ast, "id"));
         foreach (var declaration in declarations.Values.Where(n => Text(n, "kind") == "TypedefDecl"))
             if (Text(declaration, "name") == "refine_index" && CanonicalType(declaration) != "long long")
@@ -51,6 +54,32 @@ internal sealed class SourceTree
             if (Text(node, "kind") == "DeclRefExpr" &&
                 !declarations.ContainsKey(Text(node["referencedDecl"] as JsonObject, "id")))
                 Fail(node, "declaration reference could not be resolved");
+        }
+    }
+
+    private void MarkAllocationDeclarations(JsonArray children, string? header)
+    {
+        if (header is null)
+            return;
+        var file = source;
+        foreach (var node in children.OfType<JsonObject>())
+        {
+            var location = Primary(node["loc"] as JsonObject);
+            if (Text(location, "file") is { Length: > 0 } path)
+                file = path;
+            if (location?["includedFrom"] is null || !SameSourceFile(file, header))
+                continue;
+            var name = Text(node, "name");
+            if ((Text(node, "kind"), name, CanonicalType(node)) is not
+                (("TypedefDecl", "size_t", "unsigned long") or
+                 ("FunctionDecl", "malloc", "void *(size_t)") or
+                 ("FunctionDecl", "free", "void (void *)")) ||
+                Children(node).OfType<JsonObject>().Any(child => Text(child, "kind") == "CompoundStmt"))
+                Fail(node, "unexpected declaration in the Refine allocation header");
+            node["allocationHeader"] = true;
+            if (name is "malloc" or "free")
+                node["runtimeFunction"] = name;
+            UsesAllocationHeader = true;
         }
     }
 
@@ -158,12 +187,13 @@ internal sealed class SourceTree
                 RewriteIds(child);
     }
 
-    private void Visit(JsonObject node, string scope)
+    private void Visit(JsonObject node, string scope, bool inAllocationHeader = false)
     {
         var kind = Text(node, "kind");
         if (kind.Length == 0)
             return; // Clang uses empty child slots in ForStmt; keep them in place.
-        node["span"] = Span(node);
+        inAllocationHeader |= node["allocationHeader"]?.GetValue<bool>() == true;
+        node["span"] = inAllocationHeader ? null : Span(node);
         node["scopeId"] = scope;
         if (!Supported.Contains(kind) && !kind.EndsWith("Type", StringComparison.Ordinal))
             Fail(node, $"unsupported source node '{kind}' in the initial frontend");
@@ -181,7 +211,7 @@ internal sealed class SourceTree
         if (kind is "TranslationUnitDecl" or "FunctionDecl" or "CompoundStmt" or "ForStmt")
             scope = Text(node, "id");
         foreach (var child in Children(node).OfType<JsonObject>())
-            Visit(child, scope);
+            Visit(child, scope, inAllocationHeader);
     }
 
     private bool IsIndexType(JsonObject? type)
@@ -203,13 +233,16 @@ internal sealed class SourceTree
         var end = Primary(node["range"]?["end"] as JsonObject ?? node["loc"] as JsonObject);
         if (begin?["offset"] is not JsonValue beginOffset || end?["offset"] is not JsonValue endOffset)
             return null;
-        foreach (var point in new[] { begin, end, Primary(node["loc"] as JsonObject) })
+        var points = new[] { Primary(node["loc"] as JsonObject), begin, end };
+        var included = points.FirstOrDefault(point =>
+            Text(point, "file") is { Length: > 0 } file && !SameSourceFile(file, source))
+            ?? points.FirstOrDefault(point => point?["includedFrom"] is not null);
+        if (included is not null)
         {
-            var file = Text(point, "file");
-            if (file.Length > 0 && !Path.GetFullPath(file).Equals(source,
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                throw new FrontendException(
-                    $"{file}:{point?["line"]}:{point?["col"]}: included declarations are not supported in the initial frontend");
+            var file = Text(included, "file");
+            var location = file.Length == 0 ? "" : $"{file}:{included["line"]}:{included["col"]}: ";
+            throw new FrontendException(
+                location + "included declarations are not supported in the initial frontend");
         }
         var start = beginOffset.GetValue<int>();
         var stop = endOffset.GetValue<int>() + (end["tokLen"]?.GetValue<int>() ?? 0);
@@ -237,6 +270,8 @@ internal sealed class SourceTree
 
     private static JsonObject? Primary(JsonObject? location) =>
         location?["expansionLoc"] as JsonObject ?? location;
+    private static bool SameSourceFile(string path, string expected) => Path.GetFullPath(path).Equals(expected,
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     private static string CanonicalType(JsonObject node) =>
         Text(node["type"] as JsonObject, "desugaredQualType") is { Length: > 0 } canonical
             ? canonical : Text(node["type"] as JsonObject, "qualType");

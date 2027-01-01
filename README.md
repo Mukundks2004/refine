@@ -133,10 +133,14 @@ Internal calls, callbacks, direct and mutual recursion, and marked
 arguments/returns are supported in the documented C17 dialect. Recursive
 calls get fresh frames and are not capped by a fixed depth in the model.
 Lean supplies recurrence-based cost rules; a checked bound does not by
-itself establish termination. External calls are not supported.
+itself establish termination.
 `double` uses IEEE-754 binary64 rather than real numbers. Arithmetic,
 comparisons, and integer conversions work in expressions, including with
 `double` values stored in arrays and structs or passed through calls.
+Include [`refine_alloc.h`](include/refine_alloc.h) for `malloc` and `free`.
+The abstract model charges one unit each to reserve and release a block;
+reservation does not initialize it. Arbitrary external calls remain
+unsupported.
 Signed expressions are normalized as a whole before converting to the
 nonnegative DSL.
 Explicit operation events conservatively charge source work removed by

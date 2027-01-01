@@ -66,10 +66,15 @@ internal static class Program
             if (version.Output.Trim() != "0.17.1")
                 throw new FrontendException($"expected Zig 0.17.1, got '{version.Output.Trim()}'");
 
+            var allocationHeader = FindAllocationHeader();
+            var allocationHeaderHash = mode == "generate" && allocationHeader is not null
+                ? Workspace.HashFile(allocationHeader) : null;
+            string[] include = allocationHeader is null ? [] : ["-I", Path.GetDirectoryName(allocationHeader)!];
             var parsed = await Run(zig,
             [
                 "-cc1", "-triple", "wasm32-unknown-unknown-unknown", "-std=c17",
                 "-ffreestanding", "-ffp-contract=off",
+                .. include,
                 "-fsyntax-only", "-ast-dump=json", source,
             ]);
             var ast = JsonNode.Parse(parsed.Output, documentOptions: new JsonDocumentOptions
@@ -77,13 +82,14 @@ internal static class Program
                 MaxDepth = AstMaxDepth + 4,
             }) as JsonObject
                 ?? throw new FrontendException("compiler did not return a JSON translation unit");
-            var tree = new SourceTree(source, ast);
+            var tree = new SourceTree(source, ast, allocationHeader);
             var report = tree.Describe(input);
             if (!string.IsNullOrWhiteSpace(parsed.Diagnostics))
                 Console.Error.Write(parsed.Diagnostics);
             if (workspace is not null)
                 workspace.Generate(new LeanEmitter(report).Emit(input, workspace.Module),
-                    metadataPath, source, metadataHash, sourceHash);
+                    metadataPath, source, metadataHash, sourceHash,
+                    tree.UsesAllocationHeader ? allocationHeaderHash : null);
             else
                 Console.Write(emitLean ? new LeanEmitter(report).Emit(input)
                     : report.ToJsonString(new JsonSerializerOptions
@@ -99,6 +105,19 @@ internal static class Program
             Console.Error.WriteLine($"{metadataPath ?? "refine"}: error: {ex.Message}");
             return 1;
         }
+    }
+
+    internal static string? FindAllocationHeader()
+    {
+        for (var directory = new DirectoryInfo(AppContext.BaseDirectory); directory is not null;
+             directory = directory.Parent)
+        {
+            if (!File.Exists(Path.Combine(directory.FullName, "Refine.lean")))
+                continue;
+            var path = Path.Combine(directory.FullName, "include", "refine_alloc.h");
+            return File.Exists(path) ? path : null;
+        }
+        return null;
     }
 
     internal static async Task<(string Output, string Diagnostics)> Run(

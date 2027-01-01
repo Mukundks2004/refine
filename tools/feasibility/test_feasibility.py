@@ -53,12 +53,12 @@ if (WebAssembly.Module.imports(module).length !== 0) {
 const cases = JSON.parse(fs.readFileSync(0, "utf8"));
 for (const test of cases) {
     const exports = new WebAssembly.Instance(module).exports;
-    const values = test.binary64
+    const view = () => test.binary64
         ? new BigUint64Array(exports.memory.buffer, 16, test.input.length)
         : new Uint32Array(exports.memory.buffer, 16, test.input.length);
-    values.set(test.binary64 ? test.input.map(BigInt) : test.input);
+    view().set(test.binary64 ? test.input.map(BigInt) : test.input);
     exports[test.entry](16, BigInt(test.input.length));
-    const actual = test.binary64 ? Array.from(values, String) : Array.from(values);
+    const actual = test.binary64 ? Array.from(view(), String) : Array.from(view());
     if (JSON.stringify(actual) !== JSON.stringify(test.output)) {
         throw new Error(JSON.stringify({test, actual}));
     }

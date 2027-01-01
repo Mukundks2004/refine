@@ -33,10 +33,11 @@ class TranslationTests(unittest.TestCase):
             return result.stderr
         return result.stdout
 
-    def compare_c(self, cases, sources, directory):
+    def compare_c(self, cases, sources, directory, *, include_dirs=()):
         wasm = Path(directory) / "reference.wasm"
         compiled = subprocess.run(
             [self.zig, "cc", *TARGET_FLAGS, "-O2", "-nostdlib", "-Wl,--no-entry",
+             *("-I" + str(path) for path in include_dirs),
              *("-Wl,--export=" + entry for entry in sorted({c["entry"] for c in cases})),
              *(str(source) for source in sources), "-o", str(wasm)],
             cwd=ROOT, capture_output=True, text=True, encoding="utf-8", timeout=90,
@@ -580,6 +581,119 @@ def observeDoubleArray (initial : List UInt64) :=
             arrays={"values": {"element_type": "double", "access": "read_write",
                                "length_parameter": "n"}},
         )
+
+    def test_allocation_array_and_recursive_linked_list_match_c(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        array = """void sample(unsigned *values, refine_index n) {
+  unsigned *p = malloc((n + 1) * sizeof(*(unsigned *)malloc(4)));
+  unsigned *q = (unsigned *)malloc(0);
+  unsigned distinct = p != q;
+  free(q);
+  if (n < 0 && malloc(sizeof *p)) return;
+  for (refine_index i = 0; i < n; ++i) p[i] = values[i] + 1;
+  p[n] = 17;
+  for (refine_index i = 0; i < n; ++i) values[i] = p[i] + p[n];
+  unsigned *again = malloc(sizeof *again);
+  if (n > 0) {
+    *again = p[0];
+    if (distinct) values[0] += *again;
+  }
+  free(p);
+  free(again);
+  free(0);
+}
+"""
+        linked = """struct Node { unsigned value; struct Node *next; };
+static struct Node *build(unsigned *values, refine_index k) {
+  if (k <= 0) return 0;
+  size_t bytes = sizeof(struct Node);
+  struct Node *node = (struct Node *)malloc(bytes);
+  node->value = values[k - 1] + 2;
+  node->next = build(values, k - 1);
+  return node;
+}
+void sample(unsigned *values, refine_index n) {
+  struct Node *head = build(values, n);
+  refine_index i = 0;
+  while (head) {
+    struct Node *next = head->next;
+    head->value++;
+    values[i++] = head->value;
+    free((void *)head);
+    head = next;
+  }
+}
+"""
+        fixture_inputs = [[], [9], [1, 2, 4294967295, 5]]
+
+        def array_output(values):
+            return [(value + 18 + (value + 1 if i == 0 else 0)) % (2 ** 32)
+                    for i, value in enumerate(values)]
+
+        with tempfile.TemporaryDirectory(prefix="refine-allocation-") as directory:
+            runtime = Path(directory) / "runtime.c"
+            runtime.write_text("""#include "refine_alloc.h"
+/* Fresh Wasm pages suffice for the small, success-only comparison cases. */
+void *malloc(size_t bytes) {
+  return (void *)(__builtin_wasm_memory_grow(0, 1 + bytes / 65536) * 65536);
+}
+void free(void *address) { (void)address; }
+""", encoding="utf-8")
+            fixtures = [
+                ("array", array, array_output, lambda _: 3),
+                ("recursive list", linked, lambda values: [(v + 3) % (2 ** 32) for v in values[::-1]], len),
+            ]
+            for name, body, expected, allocations in fixtures:
+                with self.subTest(fixture=name):
+                    metadata, source = self.make_input(
+                        directory, '#include "refine_alloc.h"\n'
+                        "typedef long long refine_index;\n" + body,
+                    )
+                    generated = self.emit(metadata)
+                    self.assertIn(".allocate ", generated)
+                    self.assertIn(".deallocate ", generated)
+                    cases = [{"entry": "sample", "input": values, "output": expected(values)}
+                             for values in fixture_inputs]
+                    script = Path(directory) / "Generated.lean"
+                    checks = """
+open Refine.HighLevel Refine.Generated.F_sample
+def observeAllocated (input : List (BitVec 32)) :=
+  let s : State := { mem := fun i => input[i]?.getD 0, locals := fun _ => 0 }
+  (Flow.execute unitCost input.length [] 512 program s).map (fun r =>
+    let allocated := r.state.allocations.next
+    let allFreed := (List.range allocated).all
+      (fun block => (r.state.allocations.liveSize (Address.allocated block).allocation).isNone)
+    ((List.range input.length).map (fun i => (r.state.mem i).toNat), allocated, allFreed))
+"""
+                    script.write_text(generated + checks + "\n".join(
+                        f"#guard observeAllocated {c['input']} == "
+                        f"some ({c['output']}, {allocations(c['input'])}, true)"
+                        for c in cases
+                    ) + "\n", encoding="utf-8")
+                    checked = subprocess.run(
+                        [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                        text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                    self.compare_c(cases, [source, runtime], directory, include_dirs=[ROOT / "include"])
+
+    def test_allocation_runtime_requires_the_project_declaration_and_direct_call(self):
+        with tempfile.TemporaryDirectory(prefix="refine-allocation-decls-") as directory:
+            body = """typedef long long refine_index;
+void sample(unsigned *values, refine_index n) { (void)malloc(4); }
+"""
+            metadata, _ = self.make_input(directory, "extern void *malloc(__SIZE_TYPE__);\n" + body)
+            self.assertIn("internal function definition", self.emit(metadata, expected=1))
+            metadata, _ = self.make_input(directory, """#include "refine_alloc.h"
+typedef long long refine_index;
+void sample(unsigned *values, refine_index n) {
+  void *(*allocate)(size_t) = malloc;
+  (void)allocate(4);
+}
+""")
+            self.assertIn("requires a direct call", self.emit(metadata, expected=1))
 
     def test_typed_memory_aliases_structs_and_mutable_indices(self):
         lake = shutil.which("lake")

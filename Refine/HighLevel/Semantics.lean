@@ -128,6 +128,36 @@ def State.writeMemory (state : State) (address : Address) (value : MemoryValue) 
     | _ => state
   else { state with heap := state.heap.write address value }
 
+def State.allocate (state : State) (size : Nat) : State × Address :=
+  let address := Address.allocated state.allocations.next
+  ({ state with
+      heap := state.heap.forgetAllocation address.allocation
+      allocations := {
+        next := state.allocations.next + 1
+        liveSize := fun id =>
+          if id = address.allocation then some size else state.allocations.liveSize id } },
+    address)
+
+def State.deallocate (state : State) (address : Option Address) : State :=
+  match address with
+  | none => state
+  | some a =>
+    if a.offset = 0 && a.allocation % 3 = 2 && (state.allocations.liveSize a.allocation).isSome then
+      { state with
+          heap := state.heap.forgetAllocation a.allocation
+          allocations := { state.allocations with liveSize := fun id =>
+            if id = a.allocation then none else state.allocations.liveSize id } }
+    else state
+
+@[simp] theorem State.allocate_liveSize (state : State) (size : Nat) :
+    (state.allocate size).1.allocations.liveSize (state.allocate size).2.allocation = some size := by
+  simp [State.allocate]
+
+@[simp] theorem State.allocate_read (state : State) (size : Nat) (offset : Int) :
+    (state.allocate size).1.readMemory ((state.allocate size).2.advance offset) = .uninitialized := by
+  simp [State.allocate, State.readMemory, Address.advance, Address.allocated,
+    Memory.read, Memory.forgetAllocation]
+
 @[simp] theorem State.readLocal_writeLocal_same (state : State) (site : Nat) (offset : Int)
     (value : MemoryValue) :
     (state.writeMemory (Address.local site offset) value).readMemory (Address.local site offset) =
@@ -319,6 +349,10 @@ def Pointer.eval (n : Nat) (env : List Nat) : Pointer → State → State × Opt
   | .address address, s => (s, some address)
   | .frameAddress callee site offset, s =>
     (s, some (Address.local ((if callee then s.frames.callee else s.frames.base) + site) offset))
+  | .allocate size, s =>
+    let bytes := size.eval n env s
+    let reserved := bytes.1.allocate bytes.2.toNat
+    (reserved.1, some reserved.2)
   | .read address, s =>
     let result := address.eval n env s
     (result.1, result.2.bind (fun a => (result.1.readMemory a).address))
@@ -412,5 +446,8 @@ def run (model : CostModel) (n : Nat) (env : List Nat) : Cmd → State → State
     (final, destination.work model n + source.work model n +
       offsets.length * (model.charge n .load + model.charge n .store))
   | .pointerEval pointer, s => ((pointer.eval n env s).1, pointer.work model n)
+  | .deallocate pointer, s =>
+    let result := pointer.eval n env s
+    (result.1.deallocate result.2, pointer.work model n + model.charge n .deallocate)
 
 end Refine.HighLevel

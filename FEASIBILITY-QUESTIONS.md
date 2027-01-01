@@ -107,12 +107,10 @@ defaults; choices materially affecting the use case must be made explicit.
 The user corrected the required allocation operation to `malloc`, an explicit
 exception to the no-library-imports rule. Its declaration and integration
 should be project-provided. The initial model assumes successful reservation
-of fresh uninitialized storage, charged as specified under Question 5;
-size arithmetic and precise memory semantics remain to be defined. `calloc` and `realloc`
-are optional if straightforward, not first-implementation requirements.
-Support for `free` remains open. The retired translator statically linked
-allocator code; the proposed source-level workflow does not yet have an
-allocator design.
+of fresh uninitialized storage, charged as specified under Question 5.
+Step 12 supplies a source-level interface for `malloc` and `free`;
+`docs\CONVENTIONS.md` records the chosen size and lifetime rules. `calloc`
+and `realloc` remain optional, not first-implementation requirements.
 
 The no-leak assumption does not select a deallocation interface. Allocation
 success is an explicit assumption of the chosen abstract model, not a

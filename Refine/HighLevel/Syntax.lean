@@ -13,6 +13,10 @@ structure Frames where
   next : Nat := 0
   stride : Nat := 0
 
+structure Allocations where
+  next : Nat := 0
+  liveSize : Nat → Option Nat := fun _ => none
+
 structure State where
   mem : Nat → BitVec 32
   locals : Nat → BitVec 32
@@ -21,6 +25,7 @@ structure State where
   heap : Memory := {}
   inputIsWord : Bool := true
   frames : Frames := {}
+  allocations : Allocations := {}
 
 inductive Primitive where
   | indexConst | indexRead | indexAdd | indexSub | indexLt | conversion
@@ -29,6 +34,7 @@ inductive Primitive where
   | wordSub | wordMul | wordDiv | wordRem | wordBit | wordShift | wordEq | logic
   | localWrite | store | branch | rangeCheck | rangeStep
   | doubleConst | doubleAdd | doubleSub | doubleMul | doubleDiv | doubleCompare
+  | allocate | deallocate
 deriving Repr, DecidableEq
 
 inductive Index where
@@ -141,6 +147,7 @@ inductive Pointer where
   | null : Pointer
   | address : Address → Pointer
   | frameAddress : (callee : Bool) → (site : Nat) → (offset : Int) → Pointer
+  | allocate : Scalar → Pointer
   | read : Pointer → Pointer
   | write : Pointer → Pointer → Pointer
   | advance : Pointer → Scalar → Int → Pointer
@@ -167,6 +174,7 @@ inductive Cmd where
   | scalarIf : Scalar → Cmd → Cmd → Cmd
   | memoryCopy : Pointer → Pointer → List Int → Cmd
   | pointerEval : Pointer → Cmd
+  | deallocate : Pointer → Cmd
 deriving Repr
 
 end Refine.HighLevel

@@ -119,7 +119,11 @@ smaller-argument bound by induction.
 Lean runner support binary64 arithmetic, comparison, conversions, and
 storage in scalars, arrays, and structs.
 
-Steps 12-14 remain outstanding. The current workflow does not yet implement
+**Step 12 is complete for the supported C17 dialect.** Project-provided
+`malloc` and `free` reserve and release fresh blocks at unit cost, with
+sizes and lifetimes tracked separately from user data.
+
+Steps 13-14 remain outstanding. The current workflow does not yet implement
 the full requested C semantics.
 
 ### Decision: clean rewrite, not a salvage project
@@ -248,7 +252,7 @@ fixed-price promise.
 | 9 | Functions, call frames, function pointers, and marked parameters/returns (complete for supported dialect) | Hard | Medium-large | 800-1,800 | 7, 8 |
 | 10 | Recursion semantics and compositional cost-proof support (complete for supported dialect) | Very hard | Medium-large | 900-2,400 | 9 |
 | 11 | `double` execution semantics and conversions (complete for supported dialect) | Hard-very hard | Medium-large | 600-2,000 | 6, 8 |
-| 12 | Project-provided `malloc` and allocation rules | Hard | Small-medium | 450-1,100 | 8, 9 |
+| 12 | Project-provided `malloc`, `free`, and allocation rules (complete for supported dialect) | Hard | Small-medium | 450-1,100 | 8, 9 |
 | 13 | General proof ergonomics and reusable bound rules | Hard | Medium-large | 600-1,600 | 7-12 |
 | 14 | Integrated regressions, fresh-example evaluation, and documentation | Medium-hard | Medium-large | 800-1,800 | 13; tests also accompany every earlier step |
 
@@ -616,8 +620,9 @@ alias, and exercise rejection of incompatible marked annotations.
 
 Step 9 used guarded dispatch for possible indirect cycles. Step 10 replaces
 that path with recursive frames and leaves acyclic lowering unchanged.
-Generated caller proofs reuse callee bounds. External calls remain
-unsupported. See `docs\CONVENTIONS.md`.
+Generated caller proofs reuse callee bounds. Arbitrary external calls remain
+unsupported; Step 12 adds two project runtime primitives. See
+`docs\CONVENTIONS.md`.
 
 ### Step 10: recursion (complete)
 
@@ -679,24 +684,30 @@ fixture checks results bit-for-bit and exercises aliases, updates, and calls.
 `refine check` also verifies a constant bound for a generated binary64
 multiply/add update without evaluating the floating-point result.
 
-### Step 12: allocation
+### Step 12: allocation (complete)
 
-Map the project-provided `malloc` interface to the agreed unit-cost
-reservation of fresh uninitialized storage, assuming valid requests succeed.
-Preserve sizes and allocation identities without exposing reserved-memory
-bookkeeping as user data. The abstraction is not a theorem about libc speed.
+**Delivered:** Include `refine_alloc.h` for direct `malloc` and `free`.
+Reservation returns a fresh, nonnull pointer to uninitialized storage
+and records its byte size separately from user cells. `free` releases a
+live block through its base pointer; `free(0)` is a no-op. Each operation
+charges one primitive event in addition to argument work. This does not
+bound a native allocator's runtime.
 
-Define lifetimes and how the user's no-leak condition is interpreted.
-If `free` is needed for normal examples, expose and document a consistent
-primitive rather than pretending it is already agreed or implemented.
+Valid requests are assumed to succeed, and a successful run is assumed to
+release every block it allocated before returning. Refine does not check
+for leaks, invalid frees, use after free, or out-of-bounds and uninitialized
+accesses. See `docs\CONVENTIONS.md` for the size, lifetime, and conversion
+rules. `calloc` and `realloc` remain out of scope; zeroing and copying
+would incur per-cell work.
 
-`calloc` and `realloc` remain optional extensions: zeroing and copying incur
-per-cell work. Their inclusion requires fresh estimates; they are not
-included in the mandatory total.
-
-**Check:** an allocated array and a small pointer-linked structure, including
-initialization and mutation. Uninitialized reads remain outside the
-well-behaved-input contract.
+**Verified:** Compiled C and generated Lean agree on a dynamically allocated
+array and a recursively built linked list, including initialization and
+mutation. The Lean fixtures check allocation counts and that every block
+is released, with separate model checks for freshness, uninitialized
+storage, zero-size reservations, and sizes beyond the target width.
+`refine check` verifies a constant 22-step bound for a generated
+`malloc`/`free` program regardless of the requested byte count, including
+argument work. It also rejects a stale allocation-header snapshot.
 
 ### Step 13: make the broader proofs usable
 

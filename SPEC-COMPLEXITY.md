@@ -48,14 +48,15 @@ Printing, pragmas, and arbitrary external library imports are excluded.
 `malloc` is an explicit permitted runtime facility despite being a C library
 function. The project must provide its declaration and integration without
 requiring arbitrary library imports from the user's algorithm.
-`calloc` and `realloc` are optional additions if straightforward, not
-requirements for the first implementation. Support for `free` remains open.
+`free` releases a block through the same project interface. `calloc` and
+`realloc` are optional additions if straightforward, not requirements for the
+first implementation.
 
 This is a feature list, not yet a complete C dialect specification or a
 demonstrated support guarantee. Expression rules, supported pointer
 operations and casts, and valid function-pointer targets still need precise
-definitions. The initial allocation cost and success policy are specified
-below; exact size-arithmetic and layout rules still need definition.
+definitions. The allocation cost and success policy are specified below;
+`docs\CONVENTIONS.md` records byte-size arithmetic and target layout.
 `malloc` must not silently provide zeroed
 contents; reading uninitialized storage is outside the valid-input contract
 unless its semantics is separately defined. If optional `calloc` or
@@ -82,9 +83,9 @@ behavior. These are input assumptions, not additional properties the tool
 must prove. They do not assert functional correctness or supply a
 complexity proof.
 
-The user's no-leak condition does not itself settle which deallocation
-interface the project supports; that remains an allocation-design detail.
-The first abstract model assumes allocation succeeds for valid requests.
+The allocation model interprets no leaks as releasing every block allocated
+during a successful execution before returning. It assumes allocation
+succeeds for valid requests.
 This is an additional model assumption, not a consequence of the user's
 no-null-dereference condition. Target-specific numeric and layout rules
 must still be documented.
@@ -172,8 +173,8 @@ program.
 Unbounded addresses alone do not define dynamic allocation or linked lists.
 The model must also specify pointer representation and allocation,
 initialization, and deallocation semantics before claiming support for
-dynamically allocated structures. Initial cost rules are given below;
-the complete representation and lifetime rules remain implementation work.
+dynamically allocated structures. The costs are given below and the
+representation and lifetime rules are documented in `docs\CONVENTIONS.md`.
 
 ## 2. Meaning of complexity and modeled work
 
@@ -232,8 +233,8 @@ Choose a unit-cost model:
 
 Allocation does not initialize or copy cells. If optional `calloc` or
 `realloc` is implemented, zeroing or copying must incur per-cell work; it
-must not be hidden in the allocation primitive. Deallocation support and
-precise memory-lifetime rules remain to be specified.
+must not be hidden in the allocation primitive. Releasing a block through
+`free` is a separate unit-cost primitive; its argument work is counted too.
 
 These are theoretical machine choices, including unit-cost operations on
 unbounded indices, not wall-clock guarantees for real hardware. They are
@@ -455,11 +456,15 @@ not make a fixed-width C length unbounded.
   recursion through function pointers, with fresh activation frames and no
   fixed model-wide depth limit. The recursive countdown workflow proves a
   linear bound by induction on its marked argument. Successful-execution
-  bounds still do not establish termination. External calls remain unsupported.
+  bounds still do not establish termination.
 - Step 11 models `double` as IEEE-754 binary64, including arithmetic,
   comparisons, default rounding, and integer conversions in the supported
   dialect. Compiled C and Lean reference checks cover edge cases and
   `double` values in arrays and structs.
+- Step 12 adds the project `malloc` and `free` interface, with fresh
+  uninitialized blocks, explicit byte sizes, and disjoint identities.
+  The model assumes valid requests succeed; it does not verify absence
+  of leaks or other invalid memory behavior.
 - The verified workflow now extends beyond the original bounded-loop
   milestone, but does not yet cover the full language described in
   Sections 1 and 3.

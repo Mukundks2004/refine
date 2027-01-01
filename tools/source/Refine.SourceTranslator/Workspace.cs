@@ -19,7 +19,7 @@ internal sealed class Workspace(string root, string name)
 
     private sealed record Manifest(
         string GeneratorVersion, string Target, string Module, string Metadata, string Source,
-        string MetadataHash, string SourceHash, string GeneratedHash);
+        string MetadataHash, string SourceHash, string GeneratedHash, string? AllocationHeaderHash);
 
     public static Workspace Open(string? name)
     {
@@ -46,9 +46,11 @@ internal sealed class Workspace(string root, string name)
         .ToLowerInvariant();
 
     public void Generate(
-        string generated, string metadata, string source, string metadataHash, string sourceHash)
+        string generated, string metadata, string source, string metadataHash, string sourceHash,
+        string? allocationHeaderHash)
     {
-        if (HashFile(metadata) != metadataHash || HashFile(source) != sourceHash)
+        if (HashFile(metadata) != metadataHash || HashFile(source) != sourceHash ||
+            !AllocationHeaderMatches(allocationHeaderHash))
             throw new FrontendException("input changed during translation; no output was replaced; run generate again");
         foreach (var path in new[] { GeneratedPath, ProofPath, ManifestPath })
             if (Directory.Exists(path))
@@ -57,10 +59,12 @@ internal sealed class Workspace(string root, string name)
             throw new FrontendException($"refusing to overwrite an unowned file: {GeneratedPath}");
         var identity = $"-- Generator format: {GeneratorVersion}; target: {Target}\n" +
             $"-- Metadata SHA-256: {metadataHash}\n";
+        if (allocationHeaderHash is not null)
+            identity += $"-- Allocation header SHA-256: {allocationHeaderHash}\n";
         generated = generated.Insert(generated.IndexOf('\n') + 1, identity);
         var manifest = new Manifest(GeneratorVersion, Target, Module,
             Path.GetRelativePath(root, metadata), Path.GetRelativePath(root, source),
-            metadataHash, sourceHash, Hash(generated));
+            metadataHash, sourceHash, Hash(generated), allocationHeaderHash);
         var predicate = generated.Contains("\ndef program : Flow :=", StringComparison.Ordinal)
             ? "Flow.HasComplexity" : "HasComplexity";
         var proof = $"""
@@ -120,6 +124,9 @@ internal sealed class Workspace(string root, string name)
         Console.WriteLine($"Proof {(created ? "created (unfinished)" : "preserved (not checked)")}: {Path.GetRelativePath(root, ProofPath)}");
         Console.WriteLine($"Check: .\\refine.ps1 check {name}");
     }
+
+    private static bool AllocationHeaderMatches(string? hash) => hash is null ||
+        Program.FindAllocationHeader() is { } path && HashFile(path) == hash;
 
     public async Task Check()
     {
@@ -184,7 +191,8 @@ internal sealed class Workspace(string root, string name)
             !File.Exists(Path.GetFullPath(manifest.Metadata, root)) ||
             !File.Exists(Path.GetFullPath(manifest.Source, root)) ||
             HashFile(Path.GetFullPath(manifest.Metadata, root)) != manifest.MetadataHash ||
-            HashFile(Path.GetFullPath(manifest.Source, root)) != manifest.SourceHash)
+            HashFile(Path.GetFullPath(manifest.Source, root)) != manifest.SourceHash ||
+            !AllocationHeaderMatches(manifest.AllocationHeaderHash))
             throw new FrontendException("generation snapshot is stale or modified; run generate again (your proof will be preserved)");
     }
 }

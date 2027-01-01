@@ -39,7 +39,7 @@ internal sealed partial class LeanEmitter
             "unsigned short" or "unsigned short int" => new(16, false),
             "int" or "signed" or "signed int" or "long" or "long int" or "__ptrdiff_t"
                 or "signed long" or "signed long int" => IntType,
-            "unsigned" or "unsigned int" or "unsigned long" or "unsigned long int" => WordType,
+            "unsigned" or "unsigned int" or "unsigned long" or "unsigned long int" or "__size_t" => WordType,
             "long long" or "long long int" or "signed long long" or "signed long long int" => new(64, true),
             "unsigned long long" or "unsigned long long int" => new(64, false),
             "double" when memoryMode => DoubleType,
@@ -254,6 +254,13 @@ internal sealed partial class LeanEmitter
                 return new($".const {Integer(node)}", ScalarTypeOf(node));
             case "FloatingLiteral":
                 return DoubleLiteral(node);
+            case "UnaryExprOrTypeTraitExpr" when memoryMode && Text(node, "name") == "sizeof":
+                var measured = node["argType"] is JsonObject measuredType
+                    ? MemoryTypeName(Text(measuredType, "qualType"), node)
+                    : MemoryTypeOf(children.Single());
+                if (measured.Size <= 0)
+                    Fail(node, "sizeof requires a supported complete type with a fixed size");
+                return new($".const {measured.Size}", ScalarTypeOf(node));
             case "CharacterLiteral":
                 return ScalarCast(ScalarTypeOf(node), new($".const {Integer(node)}", IntType));
             case "DeclRefExpr":

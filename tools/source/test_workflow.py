@@ -364,6 +364,43 @@ end {self.module}
 """, encoding="utf-8")
         self.assertIn("VERIFIED:", self.cli("check", self.name))
 
+    def test_allocation_complexity_is_independent_of_reserved_size(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, '#include "refine_alloc.h"\n'
+            "typedef long long refine_index;\n"
+            "void sample(unsigned *values, refine_index n) {\n"
+            "  unsigned *tmp = malloc(n * sizeof *tmp);\n"
+            "  free(tmp);\n}\n",
+            complexity={"kind": "worst_case_upper", "growth": {"kind": "power", "exponent": 0}},
+        )
+        self.generate(metadata)
+        manifest = json.loads(self.manifest.read_text(encoding="utf-8"))
+        self.assertRegex(manifest["AllocationHeaderHash"], r"\A[a-f0-9]{64}\Z")
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+theorem complexity : Flow.HasComplexity unitCost program growth := by
+  apply Flow.complexity_of_budget unitCost program growth (fun _ => 22) 22 1
+  · intro n
+    have atom (cmd : Cmd) :
+        Flow.CostBound unitCost n [] [] (.atom cmd) (budget unitCost n [] cmd) :=
+      .atom cmd (by simp [EnvBound])
+    have bounded : Flow.CostBound unitCost n [] [] program 22 := by
+      unfold program
+      exact .seq (atom _) (.seq (atom _) (.seq
+        (.seq (.seq (atom _) (.seq (atom _) (atom .skip))) (atom .skip))
+        (.seq (.seq (atom _) (atom .skip)) (atom .skip))))
+    exact bounded.sound
+  · intro n hn
+    simp [growth]
+end {self.module}
+""", encoding="utf-8")
+        self.assertIn("VERIFIED:", self.cli("check", self.name))
+        manifest["AllocationHeaderHash"] = "0" * 64
+        self.manifest.write_text(json.dumps(manifest), encoding="utf-8")
+        self.assertIn("generation snapshot is stale", self.cli("check", self.name, expected=1))
+
     def test_recursive_complexity_uses_recurrence(self):
         self.require_lean()
         metadata, _ = self.make_input(
