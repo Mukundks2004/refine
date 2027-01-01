@@ -73,6 +73,15 @@ def callExample : Flow :=
 #guard ((Flow.execute unitCost 0 [] 20 callExample zeroState).map
   (fun r => r.cost)) == some 6
 #guard (Flow.execute unitCost 0 [] 4 (.call .breakFlow) zeroState).isNone
+#guard ((Flow.execute unitCost 0 [] 20
+  (.callLazy fun _ => .seq (.atom (.set 0 (.const 7))) .returnFlow) zeroState).map
+  (fun r => (r.state.locals 0).toNat)) == some 7
+#guard (Flow.execute unitCost 0 [] 4 (.callLazy fun _ => .breakFlow) zeroState).isNone
+
+example (n : Nat) :
+    Flow.CostBound unitCost n [] [] (.callLazy fun _ => .returnFlow)
+      (unitCost.charge n .branch + unitCost.charge n .branch) := by
+  exact .callLazy .returnFlow
 
 example (n : Nat) :
     ∀ fuel state result, 0 ≤ state.indices 0 →

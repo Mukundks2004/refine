@@ -57,6 +57,14 @@ internal sealed partial class LeanEmitter
         if (callMode)
             RegisterFunctions(ast);
         var bodyText = FlowStatement(body, new([], [Affine.Variable(sizeId)]));
+        if (useDeferredCalls)
+        {
+            BuildDeferredFunctions();
+            var flags = deferredFunctions.Select(function =>
+                activeFunctionFlags[Text(function.Declaration, "id")]);
+            bodyText = FlowSequence([.. flags.Select(address =>
+                $".atom (.scalarEval (.memoryWrite ({address}) 32 true false (.const 0)))"), bodyText]);
+        }
         return $".seq (.atom (.scalarEval (.memoryWrite ({size.Address}) 0 true true (.index .size)))) " +
             $"(.seq (.atom (.pointerEval (.write ({array.Address}) (.address (Address.mk 0 0))))) ({bodyText}))";
     }
@@ -70,10 +78,19 @@ internal sealed partial class LeanEmitter
 
     private MemoryType MemoryTypeName(string name, JsonObject node)
     {
-        name = Regex.Replace(name, @"\b(?:const|restrict)\b", "");
-        name = string.Join(" ", name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries));
-        if (Regex.IsMatch(name, @"\(\s*\*\s*\)\s*\("))
-            return new("functionPointer", name, 4, 4);
+        var unqualified = Regex.Replace(name, @"\b(?:const|restrict)\b", "");
+        unqualified = string.Join(" ", unqualified.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries));
+        if (callMode && (unqualified.Contains('(') || unqualified.EndsWith('*')))
+        {
+            var type = CallType(name, node, forLayout: true);
+            if (type is { Kind: CTypeKind.Pointer, Inner.Kind: CTypeKind.Function })
+                return new("functionPointer", CallTypeSpelling(type), 4, 4);
+            if (type is { Kind: CTypeKind.Pointer, Inner: { } pointee } && ContainsFunctionType(pointee))
+                return new("pointer", CallTypeSpelling(type), 4, 4, Element: CallTypeSpelling(pointee));
+        }
+        else if (Regex.IsMatch(unqualified, @"\(\s*\*\s*\)\s*\("))
+            return new("functionPointer", unqualified, 4, 4);
+        name = unqualified;
         var arrayPointer = Regex.Match(name, @"^(.*?)\(\s*\*\s*\)((?:\[[0-9]+\])+)$");
         if (arrayPointer.Success)
             return new("pointer", name, 4, 4,

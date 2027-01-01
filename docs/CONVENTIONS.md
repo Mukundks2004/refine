@@ -287,25 +287,25 @@ Function lowering supports internal direct calls and indirect calls through
 compatible function pointers, including pointers in structs, and scalar,
 pointer, and struct arguments and returns. Each nonrecursive function has
 distinct parameter, result, and local allocation sites. Sites are reused
-after a call returns; this is sound for the accepted acyclic call graph and
+after a call returns; this is sound for nonrecursive executions with
 well-defined C lifetimes, not a general recursive stack implementation.
 Function identities are distinct abstract pointer values. Indirect dispatch
 requires a valid internal target; a function pointer in a supplied heap must
 use that generated target's identity, not an external-object address.
 Generated identities may change when the source changes.
-Recursion, external calls, and variadic
-functions are rejected. Because possible indirect targets are determined
-conservatively from their signatures, a potential cycle or incompatible
-marked annotations among compatible targets is rejected even when no
-execution selects the problematic target. When the input array has scalar
-elements, dispatch only includes functions whose addresses are taken in the
-source; for structured inputs it also includes possible supplied targets.
-Common distinct C integer types are distinguished even when their machine
-sizes match, but indirect calls are still rejected if a potentially
-compatible target cannot be matched confidently. Known callback targets
-from direct callers, returns, local initializers, and recognized assignments
-can narrow dispatch; unknown values and unsafe aliases fall back to
-conservative target selection. In programs with calls,
+External and variadic calls are unsupported. Directly detected recursion
+can be rejected during translation. When a possible indirect cycle prevents
+ordinary generation, deferred dispatch uses active-function guards; an
+actual recursive or reentrant call has no modeled result. The checker reports
+bounds only for successful modeled executions and does not establish
+termination or freedom from recursion. Guard tests and flag writes add
+conservative modeled work. When the input array has scalar elements, dispatch
+only includes functions whose addresses are taken in the source; for
+structured inputs it also includes possible supplied targets. Incompatible
+marked annotations among compatible targets are rejected. Signature matching
+uses C type structure, not machine size; it preserves qualifiers below the
+top level of a parameter and distinguishes nested callback signatures.
+In programs with calls,
 pointer and callback initialization, assignment, arguments, and returns
 cannot change marked annotations in their types.
 
@@ -314,6 +314,10 @@ short-circuiting and comma sequencing preserved. Parameter binding, return
 values, aggregate copies, call/return overhead, and the callee body contribute
 to modeled work. `Flow.call_cost_le` and `Flow.CostBound` allow a caller's
 proof to reuse a proved callee bound without unfolding its execution.
+Deferred calls additionally have `Flow.callLazy_cost_le` and
+`Flow.CostBound.callLazy`. A generated deferred-dispatch proof bounds the
+table by induction on remaining depth, then applies that bound in the
+caller without unfolding the table there.
 
 The compiler JSON parser accepts AST nesting up to 512 levels; deeper input
 is rejected. The original compact u32/range path is retained for previously

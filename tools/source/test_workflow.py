@@ -335,6 +335,72 @@ end {self.module}
 """, encoding="utf-8")
         self.assertIn("VERIFIED:", self.cli("check", self.name))
 
+    def test_deferred_marked_call_complexity_and_recursion_warning(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, "typedef long long refine_index;\n"
+            "refine_index first(refine_index x) { return x + 1; }\n"
+            "refine_index wrapper(refine_index x) {\n"
+            " refine_index (*f)(refine_index) = first; return f(x);\n}\n"
+            "void sample(unsigned *values, refine_index n) {\n"
+            " refine_index (*unused)(refine_index) = wrapper;\n"
+            " values[0] = (unsigned)wrapper(n);\n}\n",
+        )
+        self.generate(metadata)
+        generated = self.generated.read_text(encoding="utf-8")
+        self.assertIn("recursive or reentrant executions are unsupported", generated)
+        functions = re.findall(r"def (function_n\d+) : Flow :=", generated)
+        self.assertTrue(functions)
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+private theorem dispatch_bound (n depth index : Nat) :
+    Flow.CostBound unitCost n [] [] (deferredFunction depth index) (100 * (depth + 1)) := by
+  induction depth generalizing index with
+  | zero =>
+    rw [deferredFunction]
+    apply Flow.CostBound.weaken (Flow.CostBound.call Flow.CostBound.breakFlow)
+    simp [unitCost]
+  | succ depth ih =>
+    rcases index with _ | _ | index
+    all_goals
+      apply Flow.CostBound.weaken
+      · rw [deferredFunction] <;> try omega
+        repeat first
+          | exact ih _
+          | apply Flow.CostBound.seq
+          | apply Flow.CostBound.branch
+          | apply Flow.CostBound.call
+          | apply Flow.CostBound.callLazy
+          | apply Flow.CostBound.breakFlow
+          | apply Flow.CostBound.returnFlow
+          | apply Flow.CostBound.atom; simp [EnvBound]
+      · simp [budget, Scalar.work, Pointer.work, eventWork, unitCost] <;> omega
+theorem complexity : Flow.HasComplexity unitCost program growth := by
+  refine ⟨500, 1, ?_⟩
+  intro n hn fuel state result he
+  have bound : Flow.CostBound unitCost n [] [] program 500 := by
+    apply Flow.CostBound.weaken
+    · simp only [program, {", ".join(functions)}]
+      repeat first
+        | exact dispatch_bound n _ _
+        | apply Flow.CostBound.seq
+        | apply Flow.CostBound.branch
+        | apply Flow.CostBound.call
+        | apply Flow.CostBound.callLazy
+        | apply Flow.CostBound.breakFlow
+        | apply Flow.CostBound.returnFlow
+        | apply Flow.CostBound.atom; simp [EnvBound]
+    · simp [budget, Scalar.work, Pointer.work, SignedIndex.work, unitCost]
+  have hc := bound.sound fuel state result he
+  simp [growth]
+  omega
+end {self.module}
+""", encoding="utf-8")
+        checked = self.cli("check", self.name)
+        self.assertIn("VERIFIED:", checked)
+        self.assertIn("freedom from recursive calls are not established", checked)
+
     def test_proof_preservation_and_failed_generation(self):
         metadata, source = self.sample()
         self.generate(metadata)

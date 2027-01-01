@@ -11,6 +11,7 @@ inductive Flow where
   | label : Nat → Flow → Flow
   | switchJump : Scalar → List (Option Scalar × Nat) → Flow → Flow
   | call : Flow → Flow
+  | callLazy : (Unit → Flow) → Flow
   | breakFlow | continueFlow | returnFlow
 
 namespace Flow
@@ -133,6 +134,12 @@ def execute (model : CostModel) (n : Nat) (env : List Nat) :
       some ⟨result.state, control, cost + result.cost⟩
   | fuel + 1, .call body, state => do
     let result ← execute model n env fuel body state
+    match result.control with
+    | .breakFlow | .continueFlow => none
+    | .normal | .returnFlow =>
+      some ⟨result.state, .normal, model.charge n .branch + result.cost⟩
+  | fuel + 1, .callLazy body, state => do
+    let result ← execute model n env fuel (body ()) state
     match result.control with
     | .breakFlow | .continueFlow => none
     | .normal | .returnFlow =>
@@ -280,6 +287,7 @@ private theorem execute_succ_and_cases (model : CostModel) (n : Nat) (env : List
           simp only [h]
           exact bind_extends (ihj target body _) (fun _ => extends_refl _)
       case call body => exact bind_extends (ihe body state) (fun _ => extends_refl _)
+      case callLazy body => exact bind_extends (ihe (body ()) state) (fun _ => extends_refl _)
       case breakFlow => exact extends_refl _
       case continueFlow => exact extends_refl _
       case returnFlow => exact extends_refl _
@@ -349,6 +357,7 @@ private theorem execute_succ_and_cases (model : CostModel) (n : Nat) (env : List
             exact ihj target body state
         case switchJump => exact extends_refl _
         case call => exact extends_refl _
+        case callLazy => exact extends_refl _
         case breakFlow => exact extends_refl _
         case continueFlow => exact extends_refl _
         case returnFlow => exact extends_refl _
@@ -454,6 +463,17 @@ theorem call_cost_le (model : CostModel) (n : Nat) (env : List Nat) (body : Flow
       all_goals subst result
       all_goals simp_all
 
+theorem callLazy_cost_le (model : CostModel) (n : Nat) (env : List Nat) (body : Unit → Flow)
+    (pre : State → Prop) (bound : Nat)
+    (hbody : ∀ fuel state result, pre state →
+      execute model n env fuel (body ()) state = some result → result.cost ≤ bound) :
+    ∀ fuel state result, pre state →
+      execute model n env fuel (.callLazy body) state = some result →
+      result.cost ≤ model.charge n .branch + bound := by
+  intro fuel state result hpre hexec
+  apply call_cost_le model n env (body ()) pre bound hbody fuel state result hpre
+  cases fuel <;> exact hexec
+
 inductive CostBound (model : CostModel) (n : Nat) (env caps : List Nat) : Flow → Nat → Prop
   | atom (cmd : Cmd) (henv : EnvBound env caps) :
       CostBound model n env caps (.atom cmd) (budget model n caps cmd)
@@ -467,6 +487,9 @@ inductive CostBound (model : CostModel) (n : Nat) (env caps : List Nat) : Flow �
   | call {body : Flow} {cost : Nat} :
       CostBound model n env caps body cost →
       CostBound model n env caps (.call body) (model.charge n .branch + cost)
+  | callLazy {body : Unit → Flow} {cost : Nat} :
+      CostBound model n env caps (body ()) cost →
+      CostBound model n env caps (.callLazy body) (model.charge n .branch + cost)
   | breakFlow : CostBound model n env caps .breakFlow (model.charge n .branch)
   | continueFlow : CostBound model n env caps .continueFlow (model.charge n .branch)
   | returnFlow : CostBound model n env caps .returnFlow (model.charge n .branch)
@@ -524,6 +547,10 @@ theorem CostBound.sound {model : CostModel} {n : Nat} {env caps : List Nat}
   | @call body cost hb ih =>
     intro fuel state result hexec
     exact call_cost_le model n env body (fun _ => True) cost
+      (by intros; exact ih _ _ _ ‹_›) fuel state result trivial hexec
+  | @callLazy body cost hb ih =>
+    intro fuel state result hexec
+    exact callLazy_cost_le model n env body (fun _ => True) cost
       (by intros; exact ih _ _ _ ‹_›) fuel state result trivial hexec
   | breakFlow | continueFlow | returnFlow =>
     intro fuel state result hexec

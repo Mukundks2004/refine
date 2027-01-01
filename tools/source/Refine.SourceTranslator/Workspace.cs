@@ -128,8 +128,11 @@ internal sealed class Workspace(string root, string name)
             throw new FrontendException($"proof file is missing: {ProofPath}; run generate");
         var proofHash = HashFile(ProofPath);
         var manifestHash = HashFile(ManifestPath);
-        var flowProgram = File.ReadAllText(GeneratedPath)
-            .Contains("\ndef program : Flow :=", StringComparison.Ordinal);
+        var generated = File.ReadAllText(GeneratedPath);
+        var flowProgram = generated.Contains("\ndef program : Flow :=", StringComparison.Ordinal);
+        var guardedCalls = generated.Contains(
+            "-- Indirect calls are guarded: recursive or reentrant executions are unsupported.",
+            StringComparison.Ordinal);
         var predicate = flowProgram ? "Refine.HighLevel.Flow.HasComplexity" : "Refine.HighLevel.HasComplexity";
         Console.WriteLine($"Checking {Module}.complexity ...");
         var built = await Program.Run("lake", ["build", Module + ".Proof"],
@@ -158,9 +161,11 @@ internal sealed class Workspace(string root, string name)
         EnsureCurrent();
         if (HashFile(ProofPath) != proofHash || HashFile(ManifestPath) != manifestHash)
             throw new FrontendException("proof or generation snapshot changed during checking; run check again");
-        Console.WriteLine(flowProgram
-            ? "VERIFIED: all terminating executions have the claimed complexity; termination is not established; no admissions or custom axioms."
-            : "VERIFIED: the generated program has the claimed complexity; no admissions or custom axioms.");
+        Console.WriteLine(guardedCalls
+            ? "VERIFIED: successful modeled executions have the claimed complexity; termination and freedom from recursive calls are not established; no admissions or custom axioms."
+            : flowProgram
+                ? "VERIFIED: all terminating executions have the claimed complexity; termination is not established; no admissions or custom axioms."
+                : "VERIFIED: the generated program has the claimed complexity; no admissions or custom axioms.");
     }
 
     private void EnsureCurrent()
