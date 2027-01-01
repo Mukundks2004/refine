@@ -399,6 +399,10 @@ fixed-width C arithmetic and conversions. Any correspondence applies only
 under its stated conditions; making the model's memory unbounded alone does
 not make a fixed-width C length unbounded.
 
+The machine-input workflow keeps ordinary C sizes fixed-width and checks
+pointwise cost budgets, not asymptotic statements over that finite domain.
+A machine budget cannot use a threshold to exclude the entire domain.
+
 ## 6. Repository status
 
 - The legacy C/Wasm translator, low-level Lean core, unfinished supporting

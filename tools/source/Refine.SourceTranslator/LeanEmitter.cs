@@ -40,8 +40,9 @@ internal sealed partial class LeanEmitter(JsonObject report, bool useRecursiveCa
         var body = Kids(entry).Single(n => Kind(n) == "CompoundStmt");
         var hasExtendedEntry = input.ScalarParameters.Length > 0 ||
             Text(report, "entryReturnType") != "void";
+        var typedInput = input.UsesEntryContract || input.Arrays.Single().Value.ElementType != "u32";
         string command;
-        if (hasExtendedEntry || input.Arrays.Single().Value.ElementType != "u32")
+        if (hasExtendedEntry || typedInput)
         {
             scalarMode = true;
             flowMode = true;
@@ -92,8 +93,8 @@ internal sealed partial class LeanEmitter(JsonObject report, bool useRecursiveCa
             command = LeanLayout.Format(command);
         var ns = targetNamespace ?? $"Refine.Generated.F_{input.Entry}";
         var mode = targetNamespace is null ? "--emit-lean" : "generate";
-        var typedInput = input.Arrays.Single().Value.ElementType != "u32";
-        var interfaceDefinitions = targetNamespace is null ? "" : hasExtendedEntry
+        var interfaceDefinitions = input.UsesEntryContract ? EmitConfiguredEntryInterface() :
+            targetNamespace is null ? "" : hasExtendedEntry
             ? EmitExtendedEntryInterface(input, typedInput) : typedInput ? """
             def initialState (heap : Memory) : State :=
               { mem := fun _ => 0, locals := fun _ => 0, heap := heap, inputIsWord := false }

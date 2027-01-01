@@ -53,6 +53,23 @@ if (WebAssembly.Module.imports(module).length !== 0) {
 const cases = JSON.parse(fs.readFileSync(0, "utf8"));
 for (const test of cases) {
     const exports = new WebAssembly.Instance(module).exports;
+    if (test.memory) {
+        const types = {i32: Int32Array, u32: Uint32Array, f64: Float64Array};
+        const view = region => new types[region.type](
+            exports.memory.buffer, region.address, region.input.length);
+        for (const region of test.memory) view(region).set(region.input);
+        const args = test.wasm_args.map(value => typeof value === "string" ? BigInt(value) : value);
+        const returned = exports[test.entry](...args);
+        if (Object.hasOwn(test, "returned") &&
+            (typeof returned === "bigint" ? String(returned) : returned) !== test.returned)
+            throw new Error(JSON.stringify({test, returned: String(returned)}));
+        for (const region of test.memory) {
+            const actual = Array.from(view(region));
+            if (JSON.stringify(actual) !== JSON.stringify(region.output))
+                throw new Error(JSON.stringify({test, region, actual}));
+        }
+        continue;
+    }
     const array = test.signed64 ? BigInt64Array : test.binary64 ? BigUint64Array : Uint32Array;
     const wide = test.signed64 || test.binary64;
     const view = () => new array(exports.memory.buffer, 16, test.input.length);

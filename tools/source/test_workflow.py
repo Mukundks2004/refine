@@ -12,6 +12,20 @@ import test_frontend as frontend
 import test_translation as translation
 
 
+MACHINE_UPPER = {"kind": "worst_case_upper", "growth": {"kind": "lean"}}
+SIGNED_HEAP = """
+def signedHeap (heap : Memory) (block : Nat) (xs : List Int) : Memory :=
+  (xs.zipIdx).foldl (fun mem (x, i) =>
+    mem.write (Address.input block (4 * (i : Int))) (.integer 32 true x)) heap
+
+def signedOutput (state : State) (block count : Nat) : List (Option Int) :=
+  (List.range count).map fun (i : Nat) =>
+    match state.readMemory (Address.input block (4 * (i : Int))) with
+    | .integer 32 true x => some x
+    | _ => none
+"""
+
+
 class WorkflowTests(unittest.TestCase):
     setUpClass = classmethod(frontend.FrontendTests.setUpClass.__func__)
     make_input = frontend.FrontendTests.make_input
@@ -66,14 +80,269 @@ end {self.module}
         self.assertIn("VERIFIED:", self.cli("check", self.name))
         self.verify_observation(observation, guards)
 
-    def verify_observation(self, observation, guards):
+    def verify_observation(self, observation, guards, *, fresh=False):
+        preamble = (self.generated.read_text(encoding="utf-8") if fresh else
+                    f"import {self.module}.Generated\n")
         checked = subprocess.run(
             [shutil.which("lake"), "env", "lean", "-DrelaxedAutoImplicit=false", "--stdin"],
-            cwd=frontend.ROOT, input=f"import {self.module}.Generated\n"
+            cwd=frontend.ROOT, input=preamble +
             f"open Refine.HighLevel {self.module}\n{observation}\n" + "\n".join(guards) + "\n",
             capture_output=True, text=True, encoding="utf-8", timeout=120,
         )
         self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_unchanged_binary_search_machine_execution(self):
+        self.require_lean()
+        if not shutil.which("node"):
+            self.skipTest("C comparison requires Node.js")
+        metadata, source = self.make_input(self.directory, """int binary_search(const int arr[], int n, int target) {
+    int left = 0;
+    int right = n - 1;
+
+    while (left <= right) {
+        int mid = left + (right - left) / 2;
+
+        if (arr[mid] == target) {
+            return mid;
+        }
+        if (arr[mid] < target) {
+            left = mid + 1;
+        } else {
+            right = mid - 1;
+        }
+    }
+
+    return -1;
+}
+""", input_model="machine", scalar_parameters=["target"], complexity=MACHINE_UPPER,
+            arrays={"arr": {"length_parameter": "n", "element_type": "i32", "access": "read_only"}})
+        contract = json.loads(metadata.read_text(encoding="utf-8"))
+        contract["entry"] = "binary_search"
+        metadata.write_text(json.dumps(contract), encoding="utf-8")
+        self.generate(metadata)
+        self.assertIn("unit-cost machine inputs", self.generated.read_text(encoding="utf-8"))
+        self.assertIn("Claims.BoundedWorstCaseUpper", self.proof.read_text(encoding="utf-8"))
+        self.assertIn("Claims.BoundedClaim", self.claim.read_text(encoding="utf-8"))
+        fixtures = [
+            ([], 0, -1), ([10], 10, 0), ([10], 9, -1), ([10], 11, -1),
+            ([-2147483648, -9, 0, 12, 2147483647], -2147483648, 0),
+            ([-2147483648, -9, 0, 12, 2147483647], 2147483647, 4),
+            ([-2147483648, -9, 0, 12, 2147483647], -8, -1),
+            ([-5, -5, 1, 2], -5, 1), ([-5, -2, 1, 2], 1, 2),
+        ]
+        guards = [
+            f"#guard observe {values} ({target}) == some (some ({answer}), "
+            f"[{', '.join(f'some ({v})' for v in values)}])"
+            for values, target, answer in fixtures
+        ]
+        guards += [
+            "#guard (executeInput 100 {} none (-1) 0).isNone",
+            "#guard (executeInput 100 {} none 2147483648 0).isNone",
+            "#guard (executeInput 100 {} none 0 (-2147483649)).isNone",
+            "#guard (executeInput 100 {} none 1 0).isNone",
+            "#guard !(inputFits (some (Address.input 0 2)) 1 0)",
+            "#guard !(inputFits (some (Address.input 0 0)) 1073741825 0)",
+            "#guard !(inputFits (some (Address.local 0 0)) 1 0)",
+            "#guard (executeInput 0 {} none 0 0).isNone",
+            "#guard work 128 [] 0 == some (.returnFlow, 22)",
+            "#guard work 128 [10] 10 == some (.returnFlow, 46)",
+            "#guard work 128 [10] 9 == some (.returnFlow, 71)",
+            "#guard work 256 [10] 11 == some (.returnFlow, 71)",
+        ]
+        self.verify_observation(SIGNED_HEAP + """
+def search (fuel : Nat) (input : List Int) (target : Int) : Option Flow.Result :=
+  let buffer := if input.isEmpty then none else some (Address.input 0 0)
+  executeInput fuel (signedHeap {} 0 input) buffer input.length target
+
+def observe (input : List Int) (target : Int) : Option (Option Int × List (Option Int)) :=
+  (search 128 input target).map fun r =>
+    (returnValue r, signedOutput r.state 0 input.length)
+
+def work (fuel : Nat) (input : List Int) (target : Int) : Option (Flow.Control × Nat) :=
+  (search fuel input target).map fun r => (r.control, r.cost)
+""", guards, fresh=True)
+        self.compare_c([{
+            "entry": "binary_search", "wasm_args": [1024 if values else 0, len(values), target],
+            "memory": [{"address": 1024, "type": "i32", "input": values, "output": values}],
+            "returned": answer,
+        } for values, target, answer in fixtures], [source], self.directory)
+
+    def test_machine_entry_combines_buffers_aliases_callbacks_structs_and_switch(self):
+        self.require_lean()
+        if not shutil.which("node"):
+            self.skipTest("C comparison requires Node.js")
+        metadata, source = self.make_input(self.directory, """
+struct Item { int bias; double factor; };
+static int add(int a, int b) { return a + b; }
+static int sub(int a, int b) { return a - b; }
+
+int sample(int *out, int out_len, const int *in, unsigned len,
+           const struct Item *rule, unsigned mode) {
+    int (*op)(int, int) = mode ? add : sub;
+    int result = 0;
+    int *end = out + out_len;
+    for (; out != end && len; ++out, ++in, --len) {
+        switch (mode) {
+        case 0: *out = op(*in, rule->bias); break;
+        default: *out = op(*in, (int)rule->factor);
+        }
+        result += *out;
+    }
+    return result;
+}
+""", input_model="machine", size_parameter="out_len", size_parameters=["len"],
+            scalar_parameters=["mode"], complexity=MACHINE_UPPER,
+            pointers={"rule": {"element_type": "struct Item", "access": "read_only"}},
+            arrays={
+                "out": {"length_parameter": "out_len", "element_type": "i32", "access": "read_write"},
+                "in": {"length_parameter": "len", "element_type": "i32", "access": "read_only"},
+            })
+        self.generate(metadata)
+        self.verify_observation(SIGNED_HEAP + """
+def rule (heap : Memory) : Memory :=
+  (heap.write (Address.input 2 0) (.integer 32 true 3)).write
+    (Address.input 2 8) (.binary64 4612811918334230528)
+
+def observe (input output : List Int) (outLen inLen : Int) (alias : Bool) (mode : Int) :
+    Option (Option Int × List (Option Int) × List (Option Int)) :=
+  let heap := signedHeap (signedHeap {} 0 input) 1 output
+  let out := if alias then Address.input 0 4 else Address.input 1 0
+  (executeInput 256 (rule heap) (some out) outLen (some (Address.input 0 0)) inLen
+    (some (Address.input 2 0)) mode).map fun r =>
+      (returnValue r, signedOutput r.state 0 input.length, signedOutput r.state 1 output.length)
+""", [
+            "#guard observe [-4, 7, 9] [88, 99] 2 3 false 0 == some (some (-3), [some (-4), some 7, some 9], [some (-7), some 4])",
+            "#guard observe [2, 100, 200, 300] [] 3 2 true 1 == some (some 10, [some 2, some 4, some 6, some 300], [])",
+            "#guard observe [4] [7, 8] 2 0 false 0 == some (some 0, [some 4], [some 7, some 8])",
+        ], fresh=True)
+
+        def region(address, kind, input_values, output_values=None):
+            return {"address": address, "type": kind, "input": input_values,
+                    "output": input_values if output_values is None else output_values}
+
+        item = [region(3072, "i32", [3]), region(3080, "f64", [2.5])]
+        self.compare_c([
+            {"entry": "sample", "wasm_args": [2048, 2, 1024, 3, 3072, 0], "returned": -3,
+             "memory": item + [region(1024, "i32", [-4, 7, 9]), region(2048, "i32", [88, 99], [-7, 4])]},
+            {"entry": "sample", "wasm_args": [1028, 3, 1024, 2, 3072, 1], "returned": 10,
+             "memory": item + [region(1024, "i32", [2, 100, 200, 300], [2, 4, 6, 300])]},
+            {"entry": "sample", "wasm_args": [2048, 2, 1024, 0, 3072, 0], "returned": 0,
+             "memory": item + [region(1024, "i32", [4]), region(2048, "i32", [7, 8])]},
+        ], [source], self.directory)
+
+    def test_machine_scalar_and_recursive_entries(self):
+        self.require_lean()
+        if not shutil.which("node"):
+            self.skipTest("C comparison requires Node.js")
+        metadata, source = self.make_input(self.directory, """
+double sample(unsigned n, double offset, int key) {
+    if (n == 0) return key + offset;
+    return sample(n - 1, offset + 0.5, key);
+}
+""", input_model="machine", arrays={}, scalar_parameters=["key", "offset"], complexity=MACHINE_UPPER)
+        self.generate(metadata)
+        self.verify_observation("", [
+            "#guard (executeInput 256 {} 0 4607182418800017408 (-2)).bind returnValue == some 13830554455654793216",
+            "#guard (executeInput 256 {} 3 4607182418800017408 (-2)).bind returnValue == some 4602678819172646912",
+            "#guard (executeInput 256 {} 4294967296 0 0).isNone",
+        ], fresh=True)
+        self.compare_c([
+            {"entry": "sample", "wasm_args": [0, 1, -2], "memory": [], "returned": -1},
+            {"entry": "sample", "wasm_args": [3, 1, -2], "memory": [], "returned": 0.5},
+        ], [source], self.directory)
+
+        metadata, source = self.make_input(self.directory, "unsigned sample(unsigned value) { return value + 1u; }",
+                                          input_model="machine", size_parameter=None, arrays={},
+                                          scalar_parameters=["value"], complexity=MACHINE_UPPER)
+        self.generate(metadata)
+        self.verify_observation("", [
+            "#guard (executeInput 32 {} 4294967295).bind returnValue == some 0",
+            "#guard (executeInput 32 {} 0).bind returnValue == some 1",
+            "#guard (executeInput 32 {} 4294967296).isNone",
+        ], fresh=True)
+        self.compare_c([
+            {"entry": "sample", "wasm_args": [4294967295], "memory": [], "returned": 0},
+            {"entry": "sample", "wasm_args": [0], "memory": [], "returned": 1},
+        ], [source], self.directory)
+
+    def test_machine_pointer_table_and_object_pointer_result(self):
+        self.require_lean()
+        if not shutil.which("node"):
+            self.skipTest("C comparison requires Node.js")
+        metadata, source = self.make_input(self.directory, """
+const int *sample(const int *const *rows, int n, int col) {
+    return n == 0 ? 0 : rows[n - 1] + col;
+}
+""", input_model="machine", scalar_parameters=["col"], complexity=MACHINE_UPPER,
+            arrays={"rows": {"length_parameter": "n", "element_type": "const int *",
+                             "access": "read_only"}})
+        self.generate(metadata)
+        self.verify_observation("""
+def rowTable : Memory :=
+  (({} : Memory).write (Address.input 0 0) (.pointer (some (Address.input 1 0)))).write
+    (Address.input 0 4) (.pointer (some (Address.input 2 0)))
+""", [
+            "#guard (executeInput 128 {} none 0 0).bind returnValue == some none",
+            "#guard (executeInput 128 rowTable (some (Address.input 0 0)) 2 1).bind returnValue == some (some (Address.input 2 4))",
+        ], fresh=True)
+        self.compare_c([
+            {"entry": "sample", "wasm_args": [0, 0, 0], "memory": [], "returned": 0},
+            {"entry": "sample", "wasm_args": [1024, 2, 1], "returned": 3076, "memory": [
+                {"address": 1024, "type": "u32", "input": [2048, 3072], "output": [2048, 3072]},
+                {"address": 2048, "type": "i32", "input": [1, 2], "output": [1, 2]},
+                {"address": 3072, "type": "i32", "input": [3, 4], "output": [3, 4]},
+            ]},
+        ], [source], self.directory)
+
+    def test_machine_bound_check_is_pointwise_and_requires_real_work(self):
+        self.require_lean()
+        metadata, _ = self.make_input(self.directory, "void sample(void) {}",
+                                      input_model="machine", size_parameter=None, arrays={},
+                                      complexity=MACHINE_UPPER)
+        self.generate(metadata)
+        self.claim_file("""
+def claim : BoundedClaim Input where
+  Size := Unit
+  valid := fun _ i => i.length = 0 ∧ i.state = initialState {}
+  budget := fun _ => 0
+""")
+        self.claim_proof("""
+example (empty : BoundedClaim Input) (h : ∀ sizes input, ¬ empty.valid sizes input) :
+    ¬ BoundedWorstCaseUpper (flow unitCost program) empty := by
+  rintro ⟨⟨sizes, input, work, valid, measured⟩, _⟩
+  exact h sizes input valid
+
+theorem complexity : BoundedWorstCaseUpper (flow unitCost program) claim := by
+  constructor
+  · exact ⟨(), ⟨0, initialState {}⟩, 0, ⟨rfl, rfl⟩,
+      initialState {}, 1, ⟨initialState {}, .normal, 0⟩, rfl, rfl, rfl⟩
+  · rintro sizes input work _ ⟨final, fuel, r, h, _, hc⟩
+    have eq : r = ⟨input.state, .normal, 0⟩ :=
+      Flow.execute_deterministic unitCost input.length [] program input.state h
+        (show Flow.execute unitCost input.length [] 1 program input.state = some _ from rfl)
+    subst r
+    simpa [claim] using Nat.le_of_eq hc.symm
+""")
+        output = self.cli("check", self.name)
+        self.assertIn("VERIFIED: BoundedWorstCaseUpper", output)
+        self.assertIn("pointwise cost budget (not asymptotic)", output)
+        snapshot = json.loads(self.manifest.read_text(encoding="utf-8"))
+        snapshot["Target"] = snapshot["Target"].replace("machine inputs", "marked-index abstraction")
+        self.manifest.write_text(json.dumps(snapshot), encoding="utf-8")
+        self.assertIn("target does not match input_model", self.cli("check", self.name, expected=1))
+
+    def test_explicit_marked_model_keeps_unbounded_values(self):
+        self.require_lean()
+        metadata, _ = self.make_input(self.directory, """typedef long long refine_index;
+refine_index sample(refine_index n, int delta) { return n + delta; }
+""", input_model="marked", arrays={}, scalar_parameters=["delta"],
+            complexity=MACHINE_UPPER)
+        self.generate(metadata)
+        self.assertIn("Claims.WorstCaseUpper", self.proof.read_text(encoding="utf-8"))
+        self.verify_observation("", [
+            "#guard (executeInput 128 {} 9223372036854775808 (-2)).bind returnValue == some 9223372036854775806",
+            "#guard (executeInput 128 {} (-1) 0).isNone",
+        ], fresh=True)
 
     def test_acceptance_running_maximum(self):
         self.require_lean()

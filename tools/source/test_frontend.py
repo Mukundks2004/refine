@@ -157,6 +157,11 @@ void sample(unsigned *values, refine_index n) {}
             {"complexity": {"kind": "expected_upper", "growth": {"kind": "lean", "exponent": 1}}},
             {"complexity": {"kind": "unknown", "growth": {"kind": "lean"}}},
             {"arrays": None}, {"complexity": None}, {"source": None},
+            {"input_model": "unknown"},
+            {"input_model": "machine"},
+            {"input_model": "marked", "size_parameters": ["n"]},
+            {"input_model": "marked", "pointers": {
+                "values": {"element_type": "u32", "access": "read_write"}}},
             {"arrays": {"values": {"length_parameter": "wrong", "element_type": "u32",
                                    "access": "read_write"}}},
         ]
@@ -198,6 +203,9 @@ void sample(unsigned *values, refine_index n) {}
              "read_write arrays require non-const elements", {}),
             (prefix + "void sample(unsigned *values, refine_index n) {}",
              "duplicate input parameter", {"scalar_parameters": ["n"]}),
+            (prefix + "void sample(unsigned *values, refine_index n) {}",
+             "refine_index changes execution semantics", {"input_model": "machine",
+                 "complexity": {"kind": "worst_case_upper", "growth": {"kind": "lean"}}}),
         ]
         with tempfile.TemporaryDirectory(prefix="refine-entry-") as directory:
             for source, diagnostic, metadata in cases:

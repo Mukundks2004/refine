@@ -139,13 +139,12 @@ intermediate or mutable bound must not silently acquire a different meaning.
 Signed marked scalar expressions, array elements, fields, and supported
 function arguments and returns retain their mathematical values.
 
-## Initial input metadata
+## Entry and input metadata
 
 Each acceptance configuration is a UTF-8 `*.refine.json` file beside its C
 source. Paths are relative to the metadata file, not to the invoking shell.
-This explicit format describes one array and a marked size
-parameter; it does not restrict the final requested C scope. The element
-type may be `u32`, `refine_index`, `double`, or `struct Name`.
+Without `input_model`, the original single-array and marked-size contract
+continues to work:
 
 ```json
 {
@@ -168,16 +167,32 @@ type may be `u32`, `refine_index`, `double`, or `struct Name`.
 }
 ```
 
-Version 1 accepts the fields shown and the optional `scalar_parameters`
-list (for example, `["key"]`). `entry`, `size_parameter`, array keys, and
-scalar parameter names are ASCII C identifiers identifying actual
-declarations; they are not Lean expressions. `length_parameter` means
-exactly that many initialized elements, not the array's physical capacity.
-Use `access: "read_only"` for pointers to `const` elements and
-`"read_write"` for writable elements. Read-only inputs must not be written
-through a cast or alias. The valid-input contract also requires nonnegative
-size and well-defined C execution. A pointer need not be dereferenced when
-the logical length is zero.
+`input_model: "machine"` uses declared fixed-width C types without
+requiring any source annotations. `input_model: "marked"` opts into the
+unbounded `refine_index` interpretation and requires that type for the
+primary `size_parameter`. With either explicit model:
+
+- List other size parameters in `size_parameters`, and ordinary scalar
+  parameters in `scalar_parameters`. Size parameters must be integral
+  and nonnegative. In `machine` mode the primary size may also be omitted;
+  a scalar-only or parameterless entry does not need invented inputs.
+- Use `arrays` for zero or more buffer views. Each has a `length_parameter`
+  naming a size and `element_type` describing the pointed-to C type. Use
+  `pointers` with the same element and access fields but without a length
+  for non-array views such as a pointer to a linked-list node. Integral
+  element types include `u32` for `unsigned int` and `i32` for `int`; use
+  C spellings for other supported integer types, `double`, and `struct Name`.
+- All binding names are actual C parameter identifiers and have to cover
+  the signature exactly. Use `read_only` for `const` pointees and
+  `read_write` for non-`const` pointees. A read-only view may observe writes
+  through a mutable alias if the underlying C object permits them.
+  Logical buffer extent is distinct from physical allocation capacity.
+- Scalar arguments and results may be supported integers or `double`.
+  Object pointer results and pointer tables are supported; for a table
+  use a pointer C spelling such as `"const int *"` as `element_type`.
+  Aggregate entry arguments and results and direct function pointer entry
+  bindings are not currently supported. Pointers and function pointers
+  inside named structures can be modeled.
 
 `growth` describes n^exponent for a nonnegative integer exponent: 0 means
 constant, 1 linear, 2 quadratic, when `growth.kind` is `"power"`.
@@ -187,16 +202,15 @@ growth function and input domain in the generated workspace's user-owned
 `amortized_upper`, `amortized_tight`, `expected_upper`, and `expected_tight`.
 Growth is a proposed conclusion, not automatic inference. `unit` selects
 the specification's first cost policy; it is not a source-supplied
-arbitrary expression. See the [custom claim guide](GETTING-STARTED.md#use-a-custom-complexity-claim).
+arbitrary expression. `machine` requires the Lean form: it asks for a
+pointwise `BoundedClaim.budget`, not Big-O or Theta as input size tends to
+infinity. It has no threshold and needs at least one actual completed
+valid observation. See the [custom claim guide](GETTING-STARTED.md#use-a-custom-complexity-claim).
 
 The frontend rejects unknown/duplicate/missing required fields, unknown
 versions, absent entry definitions, mismatched parameter types, and
-unsupported growth forms. The entry must have exactly the configured element
-pointer, marked size, and named scalar parameters. Scalar parameters and
-non-`void` returns may use supported integer types, including `_Bool` and
-`refine_index`. Typedef aliases are accepted; merely writing unmarked
-`long long` is not the same as using `refine_index` for size. Entry
-pointer, floating-point, and struct returns are not supported. This
+unsupported growth forms. Typedef aliases are accepted; ordinary
+`long long` stays fixed width and is not an unbounded annotation. This
 validates the signature, not program safety or the claimed complexity.
 
 | Metadata file in `examples\c` | Entry | Claimed growth |
@@ -222,7 +236,9 @@ timeout. This is an inspection interface, not the final Lean output CLI.
 
 The report includes the target, compiler version, source path, selected
 entry/size/array declaration IDs, power exponent or Lean claim kind,
-declaration table, and typed Clang AST. Declaration IDs and references are remapped
+declaration table, and typed Clang AST. Explicit input models also include
+`inputModel` and `entryBindings` in C declaration order, with each binding's
+role and its length parameter if applicable. Declaration IDs and references are remapped
 from compiler memory addresses to deterministic IDs for unchanged input.
 Function, compound-statement, and `for` scopes remain distinct; shadowed
 declarations are not merged by name. `previousDecl` and type-alias links
@@ -397,7 +413,7 @@ state, while costs and growth retain the original input size. Array indices
 that refer to mutable values use the memory path when the simpler paths
 cannot represent them.
 
-Generated typed-input workspaces expose `initialState (heap : Memory)` and
+Legacy typed-input workspaces expose `initialState (heap : Memory)` and
 `executeInput (fuel n : Nat) (heap : Memory)`. With a scalar parameter or
 result, `u32` workspaces use `executeInput (fuel : Nat) (values : List (BitVec 32))`.
 In both cases, scalar arguments are appended as `Int` binders in metadata
@@ -407,6 +423,26 @@ exposed by `returnValue (r : Flow.Result)`, which returns `Option Int` or
 scalar return; `executeInput` itself returns `none` when the fuel runs
 out. The original runners for `void` entries without scalar arguments
 keep their signatures.
+
+With an explicit `input_model`, the generated `initialState` and
+`executeInput` take a `Memory` and arguments in C declaration order.
+Integers use `Int`, binary64 arguments and returned values use raw `UInt64`
+bits, and pointers use `Option Address` (`none` for null). A pointer
+`returnValue` distinguishes an absent result from a null pointer. Use
+`Address.input allocation byteOffset` for input objects; equal allocation
+identifiers and overlapping offsets describe aliases. Store values at
+their typed byte offsets, including the target's struct padding and
+alignment. The heap can store pointer cells linking those objects.
+Parameter slots are initialized separately from caller objects, before
+execution. Machine `inputFits` checks integer ranges, nonnegative lengths,
+and pointer view alignment and extent limits. It does not check heap
+contents, lifetime, per-object bounds, alias validity, or total wasm memory;
+the C input contract still assumes defined execution. For a proof, relate
+`claim.valid` to `inputFits` and the corresponding `initialState`, and
+include the initialized heap/layout assumptions. Machine `executeInput`
+uses `0` as the model's separate size argument, not as a C length; C
+lengths are the actual typed parameters in that state. The marked runner
+supplies the primary marked size separately.
 
 A compact range must declare one initialized marked counter, have a nonnegative
 constant lower bound, test `counter < bound`, and increment by `++`.

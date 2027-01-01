@@ -10,12 +10,14 @@ internal sealed partial class LeanEmitter
     private sealed record MemoryObject(string Address, MemoryType Type, int Site);
     private sealed record MemoryField(int Offset, MemoryType Type);
     private sealed record MemoryRecord(int Size, int Alignment, List<(int Offset, MemoryType Type)> Fields);
+    private sealed record EntryParameter(string Name, string Id, string Role, string Length, MemoryObject Object);
 
     private readonly Dictionary<string, MemoryObject> memoryObjects = new(StringComparer.Ordinal);
     private readonly Dictionary<string, JsonObject> memoryRecords = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MemoryRecord> memoryLayouts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MemoryField> memoryFields = new(StringComparer.Ordinal);
     private readonly Dictionary<string, (string Underlying, bool Marked)> memoryTypedefs = new(StringComparer.Ordinal);
+    private readonly List<EntryParameter> entryParameters = [];
     private bool memoryMode;
     private int memoryAllocation;
     private string memorySizeName = "";
@@ -42,7 +44,8 @@ internal sealed partial class LeanEmitter
     {
         var returnType = Text(report, "entryReturnType");
         callMode = HasEvaluatedCall(ast);
-        memorySizeName = Text(Walk(ast).Single(node => Text(node, "id") == sizeId), "name");
+        memorySizeName = sizeId.Length == 0 ? "" :
+            Text(Walk(ast).Single(node => Text(node, "id") == sizeId), "name");
         memorySizeShadowed = Walk(body).Any(node =>
             Kind(node) == "VarDecl" && Text(node, "name") == memorySizeName);
         foreach (var node in Walk(ast))
@@ -62,26 +65,40 @@ internal sealed partial class LeanEmitter
                     Fail(node, "shadowed typedef names are not yet supported in memory lowering");
             }
         }
-        var size = NewMemoryObject(new("scalar", "refine_index", 8, 8, MarkedType));
-        var array = NewMemoryObject(MemoryTypeOf(Walk(ast).Single(node => Text(node, "id") == arrayId)));
-        memoryObjects.Add(sizeId, size);
-        memoryObjects.Add(arrayId, array);
-        var scalarParameters = ((JsonArray?)report["scalarParameterIds"] ?? [])
-            .Select(node => node?.GetValue<string>() ?? "").ToArray();
-        var initialize = new List<string>
+        List<string> initialize = [];
+        if (report["entryBindings"] is JsonArray bindings)
         {
-            $".atom (.scalarEval (.memoryWrite ({size.Address}) 0 true true (.index .size)))",
-            $".atom (.pointerEval (.write ({array.Address}) (.address (Address.mk 0 0))))",
-        };
-        for (var index = 0; index < scalarParameters.Length; index++)
+            foreach (var binding in bindings.OfType<JsonObject>())
+            {
+                var id = Text(binding, "id");
+                var item = NewMemoryObject(MemoryTypeOf(Walk(ast).Single(node => Text(node, "id") == id)));
+                memoryObjects.Add(id, item);
+                entryParameters.Add(new(Text(binding, "name"), id, Text(binding, "role"),
+                    Text(binding, "lengthParameter"), item));
+                if (id == sizeId && item.Type.Scalar.Marked)
+                    initialize.Add($".atom (.scalarEval ({MemoryScalarWrite(item.Address, MarkedType,
+                        new(".index .size", MarkedType))}))");
+            }
+        }
+        else
         {
-            var id = scalarParameters[index];
-            var parameter = Walk(ast).Single(node => Text(node, "id") == id);
-            var type = MemoryTypeOf(parameter);
-            var item = NewMemoryObject(type);
-            memoryObjects.Add(id, item);
-            var value = new ScalarValue($".local {index}", type.Scalar);
-            initialize.Add($".atom (.scalarEval ({MemoryScalarWrite(item.Address, type.Scalar, value)}))");
+            var size = NewMemoryObject(new("scalar", "refine_index", 8, 8, MarkedType));
+            var array = NewMemoryObject(MemoryTypeOf(Walk(ast).Single(node => Text(node, "id") == arrayId)));
+            memoryObjects.Add(sizeId, size);
+            memoryObjects.Add(arrayId, array);
+            initialize.Add($".atom (.scalarEval (.memoryWrite ({size.Address}) 0 true true (.index .size)))");
+            initialize.Add($".atom (.pointerEval (.write ({array.Address}) (.address (Address.mk 0 0))))");
+            var scalarParameters = ((JsonArray?)report["scalarParameterIds"] ?? [])
+                .Select(node => node?.GetValue<string>() ?? "").ToArray();
+            for (var index = 0; index < scalarParameters.Length; index++)
+            {
+                var id = scalarParameters[index];
+                var type = MemoryTypeOf(Walk(ast).Single(node => Text(node, "id") == id));
+                var item = NewMemoryObject(type);
+                memoryObjects.Add(id, item);
+                var value = new ScalarValue($".local {index}", type.Scalar);
+                initialize.Add($".atom (.scalarEval ({MemoryScalarWrite(item.Address, type.Scalar, value)}))");
+            }
         }
         if (callMode)
             RegisterFunctions(ast);
@@ -120,15 +137,109 @@ internal sealed partial class LeanEmitter
               Flow.execute unitCost {{sizeExpr}} [] fuel program (initialState {{initialValue}}{{arguments}})
 
             """;
+        return helpers + "\n" + EmitReturnValue();
+    }
+
+    private string EmitConfiguredEntryInterface()
+    {
+        var args = entryParameters.Select((parameter, index) => (Parameter: parameter, Arg: $"arg{index}")).ToArray();
+        var names = args.ToDictionary(item => item.Parameter.Name, item => item.Arg, StringComparer.Ordinal);
+        var binders = new List<string>();
+        var checks = new List<string>();
+        var heap = "heap";
+        var size = "0";
+        foreach (var (parameter, arg) in args)
+        {
+            var type = parameter.Object.Type.Scalar;
+            string value;
+            string binderType;
+            if (parameter.Role == "pointer")
+            {
+                binderType = "Option Address";
+                value = $".pointer {arg}";
+                var element = MemoryTypeName(parameter.Object.Type.Element, report);
+                var location = $"addr.allocation % 3 = 0 ∧ 0 ≤ addr.offset ∧ addr.offset % {element.Alignment} = 0";
+                if (Text(report, "inputModel") == "machine")
+                    location += " ∧ addr.offset < 4294967296";
+                if (parameter.Length.Length > 0)
+                {
+                    var length = names[parameter.Length];
+                    checks.Add($"(decide ({length} = 0) || {arg}.isSome)");
+                    if (Text(report, "inputModel") == "machine")
+                        location += $" ∧ addr.offset + {element.Size} * {length} ≤ 4294967296";
+                }
+                checks.Add($"({arg}.map fun addr => decide ({location})).getD true");
+            }
+            else if (type.Binary64)
+            {
+                binderType = "UInt64";
+                value = $".binary64 {arg}";
+            }
+            else
+            {
+                binderType = "Int";
+                if (parameter.Role == "size")
+                    checks.Add($"decide (0 ≤ {arg})");
+                if (type.Marked)
+                {
+                    if (parameter.Id == sizeId)
+                    {
+                        size = $"{arg}.toNat";
+                        binders.Add($" ({arg} : {binderType})");
+                        continue;
+                    }
+                    value = $".index {arg}";
+                }
+                else
+                {
+                    var magnitude = System.Numerics.BigInteger.One << (type.Signed ? type.Width - 1 : type.Width);
+                    if (type.Signed && parameter.Role != "size")
+                        checks.Add($"decide (-{magnitude} ≤ {arg})");
+                    if (!type.Signed && parameter.Role != "size")
+                        checks.Add($"decide (0 ≤ {arg})");
+                    checks.Add($"decide ({arg} < {magnitude})");
+                    value = $".integer {type.Width} {BoolText(type.Signed)} {arg}";
+                }
+            }
+            binders.Add($" ({arg} : {binderType})");
+            var site = (useRecursiveCalls ? memoryAllocation : 0) + parameter.Object.Site - 1;
+            heap += $"\n      |>.write (Address.local {site} 0) ({value})";
+        }
+        var signature = string.Concat(binders);
+        var arguments = string.Concat(args.Select(item => " " + item.Arg));
+        var order = args.Length == 0 ? "" : "-- C entry parameters: " +
+            string.Join(", ", args.Select(item => $"{item.Arg} = {item.Parameter.Name}")) + "\n";
+        var fits = checks.Count == 0 ? "true" : string.Join(" && ", checks);
+        return $$"""
+            {{order}}def inputFits{{signature}} : Bool :=
+              {{fits}}
+
+            def initialState (heap : Memory){{signature}} : State :=
+              { mem := fun _ => 0, locals := fun _ => 0, inputIsWord := false
+                heap := {{heap}} }
+
+            def executeInput (fuel : Nat) (heap : Memory){{signature}} : Option Flow.Result :=
+              if inputFits{{arguments}} then
+                Flow.execute unitCost {{size}} [] fuel program (initialState heap{{arguments}})
+              else none
+
+            """ + "\n" + EmitReturnValue();
+    }
+
+    private string EmitReturnValue()
+    {
         if (entryResult is not { } result)
-            return helpers + "\n";
+            return "";
         var type = result.Type.Scalar;
+        var pointer = result.Type.Kind is "pointer" or "functionPointer";
         var isBool = type.Width == 1;
         var address = useRecursiveCalls ? $"r.state.frames.base + {result.Site - 1}" : $"{result.Site - 1}";
-        var pattern = type.Marked ? ".index value" : $".integer {type.Width} {BoolText(type.Signed)} value";
+        var pattern = pointer ? ".pointer value" : type.Binary64 ? ".binary64 value" : type.Marked ? ".index value" :
+            $".integer {type.Width} {BoolText(type.Signed)} value";
         var value = isBool ? "(value != 0)" : "value";
-        return helpers + "\n" + $$"""
-            def returnValue (r : Flow.Result) : Option {{(isBool ? "Bool" : "Int")}} :=
+        var resultType = pointer ? "(Option Address)" : type.Binary64 ? "UInt64" : isBool ? "Bool" : "Int";
+        return $$"""
+            def returnValue (r : Flow.Result) : Option {{resultType}} :=
               if r.control = .returnFlow then
                 match r.state.readMemory (Address.local ({{address}}) 0) with
                 | {{pattern}} => some {{value}}

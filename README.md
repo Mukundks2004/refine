@@ -138,6 +138,10 @@ and a separate general-control path for mutable loops, switch and control
 transfers. Typed-memory lowering supports mutable array indices, named
 structs, pointers, aliases, and marked array elements and fields. Cross-type
 pointer casts and byte reinterpretation of marked values are rejected.
+Ordinary C entry types can use the `machine` input model with named
+scalars and typed pointer or buffer views, without source rewrites. Machine
+claims give pointwise budgets; the marked model is for unbounded sizes.
+See the [ordinary signature example](docs/GETTING-STARTED.md#use-an-ordinary-c-signature).
 Internal calls, callbacks, direct and mutual recursion, and marked
 arguments/returns are supported in the documented C17 dialect. Recursive
 calls get fresh frames and are not capped by a fixed depth in the model.

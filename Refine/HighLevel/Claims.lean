@@ -98,4 +98,42 @@ def ExpectedUpper (exec : Execution) (claim : Claim Distribution) : Prop :=
 def ExpectedTight (exec : Execution) (claim : Claim Distribution) : Prop :=
   ExpectedUpper exec claim ∧ Lower (expectedWork exec) Distribution.mass claim
 
+/-- A pointwise cost budget for a machine-input domain. There is no
+    asymptotic threshold or implicit multiplicative constant. -/
+structure BoundedClaim (Workload : Type) where
+  Size : Type
+  valid : Size → Workload → Prop
+  budget : Size → Nat
+
+def BoundedUpper {Workload : Type} (measured : Workload → Nat → Prop)
+    (units : Workload → Nat) (claim : BoundedClaim Workload) : Prop :=
+  (∃ sizes input work, claim.valid sizes input ∧ measured input work) ∧
+    ∀ sizes input work, claim.valid sizes input → measured input work →
+      work ≤ claim.budget sizes * units input
+
+def BoundedLower {Workload : Type} (measured : Workload → Nat → Prop)
+    (units : Workload → Nat) (claim : BoundedClaim Workload) : Prop :=
+  ∀ sizes, (∃ input, claim.valid sizes input) →
+    ∃ input work, claim.valid sizes input ∧ measured input work ∧
+      claim.budget sizes * units input ≤ work
+
+def BoundedWorstCaseUpper (exec : Execution) (claim : BoundedClaim Input) : Prop :=
+  BoundedUpper (observes exec) (fun _ => 1) claim
+
+def BoundedWorstCaseTight (exec : Execution) (claim : BoundedClaim Input) : Prop :=
+  BoundedWorstCaseUpper exec claim ∧ BoundedLower (observes exec) (fun _ => 1) claim
+
+def BoundedAmortizedUpper (exec : Execution) (claim : BoundedClaim Sequence) : Prop :=
+  BoundedUpper (sequenceWork exec) (fun s => s.lengths.length) claim
+
+def BoundedAmortizedTight (exec : Execution) (claim : BoundedClaim Sequence) : Prop :=
+  BoundedAmortizedUpper exec claim ∧ BoundedLower (sequenceWork exec) (fun s => s.lengths.length) claim
+
+def BoundedExpectedUpper (exec : Execution) (claim : BoundedClaim Distribution) : Prop :=
+  (∀ sizes d, claim.valid sizes d → ∃ weightedSum, expectedWork exec d weightedSum) ∧
+    BoundedUpper (expectedWork exec) Distribution.mass claim
+
+def BoundedExpectedTight (exec : Execution) (claim : BoundedClaim Distribution) : Prop :=
+  BoundedExpectedUpper exec claim ∧ BoundedLower (expectedWork exec) Distribution.mass claim
+
 end Refine.HighLevel.Claims

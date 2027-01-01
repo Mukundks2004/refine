@@ -86,6 +86,18 @@ Strassen and not part of the post-freeze acceptance suite.
 translate under a stated model, and mixed-feature regressions pass without
 simplifying their C to satisfy the translator.
 
+**Status: complete.** The supplied binary search translates unchanged with
+`input_model: "machine"`. Nine compiled C/Lean comparisons cover return
+values and unchanged arrays; separate checks cover input ranges,
+termination fuel, early returns, and modeled costs. Mixed regressions
+cover overlapping buffers with separate sizes, struct fields, binary64,
+callbacks and switch, as well as scalar recursion, unsigned wraparound,
+and pointer tables with pointer results. Machine claims use pointwise
+budgets; unbounded claims require the marked model. The remaining C
+restrictions are recorded in [the conventions](docs/CONVENTIONS.md).
+This does not prove binary search's logarithmic complexity or count
+towards the post-freeze acceptance suite.
+
 ## 3. Emit readable Lean and make generic proofs short
 
 - Add a source-shaped Lean representation: named locals, expressions,

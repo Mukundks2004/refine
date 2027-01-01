@@ -109,27 +109,52 @@ internal sealed class SourceTree
         var entry = functions[0];
         var parameters = Children(entry).OfType<JsonObject>()
             .Where(n => Text(n, "kind") == "ParmVarDecl").ToArray();
-        var size = parameters.SingleOrDefault(p => Text(p, "name") == input.SizeParameter);
-        var array = parameters.SingleOrDefault(p => Text(p, "name") == input.Arrays.Single().Key);
-        var scalarParameters = input.ScalarParameters.Select(name =>
-            parameters.SingleOrDefault(p => Text(p, "name") == name)).ToArray();
-        if (parameters.Length != 2 + scalarParameters.Length || size is null || array is null ||
-            scalarParameters.Any(p => p is null) || entry["variadic"]?.GetValue<bool>() == true)
-            Fail(entry, "entry parameters must match the named size, array and scalar_parameters");
-        if (size["type"]?["isIndexTypedef"]?.GetValue<bool>() != true)
-            Fail(size, "size parameter must have refine_index type (or a typedef alias)");
-        foreach (var parameter in scalarParameters.OfType<JsonObject>())
-            if (!LeanEmitter.IsIntegralScalar(CanonicalType(parameter)))
-                Fail(parameter, "scalar entry parameters must have supported integral types");
+        var byName = parameters.Where(p => Text(p, "name").Length > 0)
+            .ToDictionary(p => Text(p, "name"), StringComparer.Ordinal);
+        var sizes = input.Sizes.ToHashSet(StringComparer.Ordinal);
+        var buffers = input.Buffers.ToDictionary(StringComparer.Ordinal);
+        var scalarNames = input.ScalarParameters.ToHashSet(StringComparer.Ordinal);
+        var names = sizes.Concat(buffers.Keys).Concat(scalarNames).ToArray();
+        if (parameters.Length != names.Length || names.Any(name => !byName.ContainsKey(name)) ||
+            entry["variadic"]?.GetValue<bool>() == true)
+            Fail(entry, "entry parameters must match the named size, pointer and scalar bindings");
+        var size = input.SizeParameter is { } sizeName ? byName[sizeName] : null;
+        if (!input.MachineInput && size?["type"]?["isIndexTypedef"]?.GetValue<bool>() != true)
+            Fail(size ?? entry, "the marked model's primary size parameter must have refine_index type (or a typedef alias)");
+        foreach (var name in sizes)
+        {
+            var parameter = byName[name];
+            var type = ResolveEntryType(CanonicalType(parameter));
+            if (!LeanEmitter.IsIntegralScalar(type) || type == "_Bool")
+                Fail(parameter, "size parameters must have integral length types");
+        }
+        var scalarParameters = input.ScalarParameters.Select(name => byName[name]).ToArray();
+        foreach (var parameter in scalarParameters)
+        {
+            var type = ResolveEntryType(CanonicalType(parameter));
+            if (!LeanEmitter.IsIntegralScalar(type) && !(input.UsesEntryContract && type == "double"))
+                Fail(parameter, input.UsesEntryContract ?
+                    "scalar entry parameters must have supported integral or double types" :
+                    "scalar entry parameters must have supported integral types");
+        }
+        if (input.MachineInput && (buffers.Values.Any(buffer => Regex.IsMatch(buffer.ElementType, @"\brefine_index\b")) ||
+            Walk(ast).Any(node => Text(node, "kind") != "TypedefDecl" &&
+                (node["type"]?["isIndexTypedef"]?.GetValue<bool>() == true ||
+                 Regex.IsMatch(Text(node["type"] as JsonObject, "qualType"), @"\brefine_index\b")))))
+            Fail(entry, "refine_index changes execution semantics; use input_model 'marked' for this source");
         var signature = Text(entry["type"] as JsonObject, "qualType");
         var parameterStart = signature.IndexOf('(');
         if (parameterStart < 0 || signature.AsSpan(parameterStart + 1).TrimStart().StartsWith("*"))
             Fail(entry, "entry must return void or a supported integral type");
         var returnSpelling = signature[..parameterStart].Trim();
         var returnType = ResolveEntryType(returnSpelling);
-        if (returnType != "void" && !LeanEmitter.IsIntegralScalar(returnType))
-            Fail(entry, "entry must return void or a supported integral type");
-        ValidateInputArray(array, input.Arrays.Single().Value);
+        if (returnType != "void" && !LeanEmitter.IsIntegralScalar(returnType) &&
+            !(input.UsesEntryContract && (returnType == "double" || returnType.EndsWith('*'))))
+            Fail(entry, input.UsesEntryContract
+                ? "entry must return void, a supported scalar, or an object pointer"
+                : "entry must return void or a supported integral type");
+        foreach (var (name, buffer) in buffers)
+            ValidateInputArray(byName[name], buffer);
         var descriptions = new JsonArray();
         foreach (var declaration in declarations.Values)
         {
@@ -152,13 +177,28 @@ internal sealed class SourceTree
             ["source"] = source,
             ["entryId"] = Text(entry, "id"),
             ["sizeParameterId"] = Text(size, "id"),
-            ["arrayParameterId"] = Text(array, "id"),
+            ["arrayParameterId"] = input.Arrays.Count == 1 ? Text(byName[input.Arrays.Single().Key], "id") : "",
             ["scalarParameterIds"] = new JsonArray(scalarParameters.Select(p => JsonValue.Create(Text(p, "id"))).ToArray()),
             ["entryReturnType"] = returnType == "void" ? "void" : returnSpelling,
             ["model"] = input.Model,
             ["declarations"] = descriptions,
             ["ast"] = ast.DeepClone(),
         };
+        if (input.UsesEntryContract)
+        {
+            report["inputModel"] = input.InputModel;
+            report["entryBindings"] = new JsonArray(parameters.Select(parameter =>
+            {
+                var name = Text(parameter, "name");
+                return (JsonNode)new JsonObject
+                {
+                    ["id"] = Text(parameter, "id"),
+                    ["name"] = name,
+                    ["role"] = sizes.Contains(name) ? "size" : buffers.ContainsKey(name) ? "pointer" : "scalar",
+                    ["lengthParameter"] = buffers.GetValueOrDefault(name)?.LengthParameter,
+                };
+            }).ToArray());
+        }
         if (input.Complexity.Growth.Exponent is { } exponent)
             report["growthExponent"] = exponent;
         else
@@ -175,6 +215,20 @@ internal sealed class SourceTree
     private static string WithoutConst(string spelling) =>
         string.Join(" ", spelling.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(part => part != "const"));
 
+    private static int QualifiersStart(string spelling) => spelling.LastIndexOf('*') + 1;
+
+    private static (string Spelling, bool IsConst) StripOuterQualifiers(string spelling)
+    {
+        var start = QualifiersStart(spelling);
+        var qualifiers = spelling[start..];
+        var unqualified = string.Join(" ", qualifiers.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+            .Where(part => part is not ("const" or "restrict")));
+        return ((spelling[..start] + " " + unqualified).Trim(), HasConst(qualifiers));
+    }
+
+    private static string NormalizePointerSpelling(string spelling) =>
+        Regex.Replace(Regex.Replace(spelling.Trim(), @"\s+", " "), @"\s*\*\s*", "*");
+
     private string ResolveEntryType(string spelling)
     {
         var name = WithoutConst(spelling);
@@ -186,20 +240,21 @@ internal sealed class SourceTree
         var pointer = Regex.Match(CanonicalType(array), @"\A(.+?)\s*\*\s*(?:(?:const|restrict)\s*)*\z");
         if (!pointer.Success)
             Fail(array, "array parameter must be a pointer to the configured element type");
-        var qualified = pointer.Groups[1].Value;
-        var pointee = WithoutConst(qualified);
+        var (pointee, isConst) = StripOuterQualifiers(pointer.Groups[1].Value);
         var alias = EntryTypedef(pointee);
-        var isConst = HasConst(qualified) || alias is not null && HasConst(CanonicalType(alias));
+        var (underlying, aliasConst) = alias is null
+            ? (pointee, false) : StripOuterQualifiers(CanonicalType(alias));
+        isConst |= aliasConst;
         if (isConst != (expected.Access == "read_only"))
             Fail(array, "read_only arrays require const elements; read_write arrays require non-const elements");
-        var underlying = alias is null ? pointee : WithoutConst(CanonicalType(alias));
-        var matches = expected.ElementType switch
+        var marked = pointee == "refine_index" ||
+            alias is not null && IsIndexType(alias["type"] as JsonObject);
+        var matches = expected.ElementType == "refine_index" ? marked : !marked && (expected.ElementType switch
         {
             "u32" => underlying is "unsigned" or "unsigned int",
-            "refine_index" => pointee == "refine_index" ||
-                alias is not null && IsIndexType(alias["type"] as JsonObject),
-            _ => underlying == expected.ElementType,
-        };
+            "i32" => underlying is "int" or "signed" or "signed int",
+            _ => NormalizePointerSpelling(underlying) == NormalizePointerSpelling(expected.ElementType),
+        });
         if (!matches)
             Fail(array, expected.ElementType == "u32" ? "u32 array parameter must have type unsigned int * (const for read_only)" :
                 $"array parameter must point to '{expected.ElementType}'");

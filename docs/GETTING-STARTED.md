@@ -80,6 +80,38 @@ runner accepts it separately. In the generated namespace,
 The completed proof bounds the execution cost for all keys and inputs,
 not just the example; early returns require the general `Flow` loop rule.
 
+### Use an ordinary C signature
+
+For `int binary_search(const int arr[], int n, int target)`, use metadata
+like this without changing the source:
+
+```json
+{
+  "version": 1,
+  "source": "binary_search.c",
+  "entry": "binary_search",
+  "input_model": "machine",
+  "size_parameter": "n",
+  "arrays": {
+    "arr": { "length_parameter": "n", "element_type": "i32", "access": "read_only" }
+  },
+  "scalar_parameters": ["target"],
+  "model": "unit",
+  "complexity": { "kind": "worst_case_upper", "growth": { "kind": "lean" } }
+}
+```
+
+The generated `executeInput` takes fuel, a typed heap, then `arr`, `n`,
+and `target` in C declaration order. Use `some (Address.input 0 0)` for
+the array pointer and `.integer 32 true value` cells at byte offsets
+`4*i`; `returnValue` returns an `Option Int`. This is fixed-width
+execution. In `Claim.lean`, `Claims.BoundedClaim` uses a `budget : Size →
+Nat` on the declared finite input domain: no asymptotic threshold or
+implicit coefficient. A tight bounded claim proves the exact worst
+budget for each valid size, with a matching execution. For unbounded
+asymptotics, choose the explicit marked model instead of silently widening
+the `int` in this example.
+
 ### Use a custom complexity claim
 
 To request a tight worst-case bound, set this in the metadata and run

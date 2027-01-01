@@ -92,9 +92,11 @@ internal sealed partial class LeanEmitter
                 addressTakenFunctions.Add(function);
 
         // Structured input can supply function references not taken in the source.
-        var input = memoryObjects[arrayId].Type;
-        inputMayContainFunctionPointers = input.Kind != "pointer" ||
-            MemoryTypeName(input.Element, report).Kind != "scalar";
+        var inputPointers = entryParameters.Count > 0
+            ? entryParameters.Where(p => p.Role == "pointer").Select(p => p.Object.Type)
+            : memoryObjects.TryGetValue(arrayId, out var array) ? [array.Type] : Enumerable.Empty<MemoryType>();
+        inputMayContainFunctionPointers = inputPointers.Any(input => input.Kind != "pointer" ||
+            MemoryTypeName(input.Element, report).Kind != "scalar");
     }
 
     private static string DirectCallId(JsonObject target) =>
