@@ -448,8 +448,10 @@ not make a fixed-width C length unbounded.
   cases. Byte reinterpretation of marked values and cross-type pointer casts
   are not supported; variable-length array bounds are restricted as
   documented in `docs\CONVENTIONS.md`.
-- Marked function boundaries and the broader C requirements remain later
-  work. The bounded lowering is not evidence
+- Step 9 supports nonrecursive internal direct and indirect calls, including
+  marked arguments and returns, callbacks, and struct values, for the
+  documented slice. Recursive and external calls remain later work.
+- The broader C requirements remain later work. The bounded lowering is not evidence
   that the full proposed language already works.
 
 This is a verified automatic bounded-loop translation/proof milestone,

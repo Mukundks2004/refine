@@ -32,31 +32,50 @@ internal sealed partial class LeanEmitter
             case "IfStmt":
                 if (children.Length is not (2 or 3))
                     Fail(node, "unsupported conditional shape");
+                var testCalls = callMode ? PrepareCalls(children[0], scope) : [];
                 var test = ScalarExpression(children[0], scope);
                 var yes = FlowStatement(children[1], scope);
                 var no = children.Length == 3 ? FlowStatement(children[2], scope) : ".atom .skip";
-                return $".branch ({test.Text}) ({yes}) ({no})";
+                var branch = $".branch ({test.Text}) ({yes}) ({no})";
+                return testCalls.Count == 0 ? branch : FlowSequence([.. testCalls, branch]);
             case "WhileStmt":
                 if (children.Length != 2)
                     Fail(node, "unsupported while shape");
+                var whileCalls = callMode ? PrepareCalls(children[0], scope) : [];
+                if (whileCalls.Count != 0)
+                    return $".loop false none ({FlowSequence([.. whileCalls,
+                        $".branch ({ScalarExpression(children[0], scope).Text}) " +
+                        $"({FlowStatement(children[1], scope)}) .breakFlow"])}) (.atom .skip)";
                 return $".loop false (some ({ScalarExpression(children[0], scope).Text})) " +
                     $"({FlowStatement(children[1], scope)}) (.atom .skip)";
             case "DoStmt":
                 if (children.Length != 2)
                     Fail(node, "unsupported do-while shape");
+                var doCalls = callMode ? PrepareCalls(children[1], scope) : [];
+                if (doCalls.Count != 0)
+                    return $".loop true none ({FlowStatement(children[0], scope)}) " +
+                        $"({FlowSequence([.. doCalls,
+                            $".branch ({ScalarExpression(children[1], scope).Text}) (.atom .skip) .breakFlow"])})";
                 return $".loop true (some ({ScalarExpression(children[1], scope).Text})) " +
                     $"({FlowStatement(children[0], scope)}) (.atom .skip)";
             case "ForStmt":
                 if (children.Length != 5 || Kind(children[1]) != "")
                     Fail(node, "unsupported for-loop shape");
                 var initial = Kind(children[0]) == "" ? ".atom .skip" : FlowStatement(children[0], scope);
+                var forCalls = callMode && Kind(children[2]) != "" ? PrepareCalls(children[2], scope) : [];
                 var condition = Kind(children[2]) == "" ? "none"
                     : $"some ({ScalarExpression(children[2], scope).Text})";
                 var step = Kind(children[3]) == "" ? ".atom .skip" : FlowStatement(children[3], scope);
                 var body = FlowStatement(children[4], scope);
+                if (forCalls.Count != 0)
+                    return $".seq ({initial}) (.loop false none " +
+                        $"({FlowSequence([.. forCalls,
+                            $".branch ({ScalarExpression(children[2], scope).Text}) ({body}) .breakFlow"])}) ({step}))";
                 return $".seq ({initial}) (.loop false ({condition}) ({body}) ({step}))";
             case "SwitchStmt":
-                return FlowSwitch(node, scope);
+                var switchCalls = callMode ? PrepareCalls(children[0], scope) : [];
+                var switchBody = FlowSwitch(node, scope);
+                return switchCalls.Count == 0 ? switchBody : FlowSequence([.. switchCalls, switchBody]);
             case "BreakStmt":
                 return ".breakFlow";
             case "ContinueStmt":
@@ -65,7 +84,20 @@ internal sealed partial class LeanEmitter
                 if (children.Length == 0)
                     return ".returnFlow";
                 if (children.Length == 1)
+                {
+                    if (callMode && currentFunction is not null)
+                    {
+                        var calls = PrepareCalls(children[0], scope);
+                        if (currentFunction.Result is not null)
+                            calls.Add($".atom ({MemoryInitialize(node, currentFunction.Result.Type,
+                                currentFunction.Result.Address, children[0], scope)})");
+                        else if (Kind(children[0]) != "CallExpr")
+                            calls.Add($".atom ({MemoryStatement(children[0], scope)})");
+                        calls.Add(".returnFlow");
+                        return FlowSequence(calls);
+                    }
                     return $".seq (.atom (.scalarEval ({ScalarExpression(children[0], scope).Text}))) .returnFlow";
+                }
                 Fail(node, "unsupported return shape");
                 return "";
             case "CaseStmt":
@@ -83,6 +115,13 @@ internal sealed partial class LeanEmitter
                 switchLabels.Cases.Add(("none", defaultTarget));
                 return $".label {defaultTarget} ({FlowStatement(children[0], scope)})";
             default:
+                if (callMode && memoryMode)
+                {
+                    var calls = PrepareCalls(node, scope);
+                    if (Kind(node) != "CallExpr")
+                        calls.Add($".atom ({ScalarStatement(node, scope)})");
+                    return FlowSequence(calls);
+                }
                 return $".atom ({ScalarStatement(node, scope)})";
         }
     }

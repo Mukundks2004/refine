@@ -81,8 +81,8 @@ python -B tools\feasibility\test_feasibility.py FeasibilityTests.test_reusable_c
 The test checks proof axioms, primitive/branch/loop costs, and exact
 output/cost agreement with the preserved experiment. The initial range
 indices are nonnegative naturals; marked scalar locals use `Int`. General
-control and typed memory are supported for the documented slice; function
-propagation remains Step 9 work. See
+control, typed memory, and nonrecursive internal calls are supported for the
+documented slice. See
 `docs\CONVENTIONS.md` for the library and cost-policy boundaries.
 
 ## Inspect a C input
@@ -129,6 +129,8 @@ and a separate general-control path for mutable loops, switch and control
 transfers. Typed-memory lowering supports mutable array indices, named
 structs, pointers, aliases, and marked array elements and fields. Cross-type
 pointer casts and byte reinterpretation of marked values are rejected.
+Nonrecursive internal calls, callbacks, and marked arguments/returns are
+supported; recursive and external calls are not yet supported.
 Signed expressions
 are normalized as a whole before converting to the nonnegative DSL.
 Explicit operation events conservatively charge source work removed by
@@ -158,6 +160,5 @@ Step 5 preserves the small-proof interface through the usable command
 workflow. Step 6 supports scalar expressions and marked locals. General-flow
 complexity proofs bound terminating executions and do not establish termination;
 reusable invariant and decreasing-rank rules support loop proofs.
-Marked function parameters/returns are planned for Step 9. The supported
-slice and limits are in `docs\CONVENTIONS.md`. Legacy
+The supported slice and limits are in `docs\CONVENTIONS.md`. Legacy
 sources remain recoverable in Git history.

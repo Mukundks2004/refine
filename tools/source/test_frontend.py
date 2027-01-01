@@ -190,7 +190,7 @@ void sample(unsigned *values, refine_index n) {}
     def test_compiler_and_unsupported_source_diagnostics(self):
         bodies = [
             ("values[0] = ;", "error:"),
-            ("sample(values, n);", "CallExpr"),
+            ("goto done; done: values[0] = 1;", "GotoStmt"),
         ]
         with tempfile.TemporaryDirectory(prefix="refine-diagnostics-") as directory:
             for body, diagnostic in bodies:

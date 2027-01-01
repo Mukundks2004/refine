@@ -694,6 +694,321 @@ if (memory.getBigInt64(32, true) !== -2n) throw Error("C result differs");
             )
             self.assertEqual(compared.returncode, 0, compared.stdout + compared.stderr)
 
+    def test_function_calls_callbacks_structs_and_sequencing(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+struct Pair { refine_index k; unsigned *p; };
+struct Ops { refine_index (*f)(refine_index); };
+refine_index inc(refine_index x) { return x + 1; }
+refine_index apply(refine_index (*f)(refine_index), refine_index x) {
+  return f(x) + f(x);
+}
+void store(struct Pair p) { p.p[0] = (unsigned)p.k; p.k = 0; }
+int adjust(unsigned *p) { p[0]++; return 1; }
+void sample(unsigned *values, refine_index n) {
+  struct Ops ops = {inc};
+  struct Pair p = {n, values};
+  p.k = apply(ops.f, p.k);
+  store(p);
+  if (n > 1 && adjust(values)) values[0] += 3;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-functions-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            generated = self.emit(metadata)
+            cases = [{"entry": "sample", "input": [5] * n,
+                      "output": [2 * (n + 1) + (4 if n > 1 else 0)] + [5] * (n - 1),
+                      "cost": 0} for n in (1, 2, 4)]
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 5, locals := fun _ => 0 }
+""" + "\n".join(
+                "#guard ((Flow.execute unitCost " + str(len(case["input"])) +
+                " [] 1024 program initial).map (fun r => (List.range " +
+                str(len(case["input"])) +
+                ").map (fun i => (r.state.mem i).toNat))) == some " +
+                json.dumps(case["output"]) for case in cases
+            ) + "\n", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.compare_c(cases, [source], directory)
+
+    def test_marked_function_values_are_unbounded(self):
+        lake = shutil.which("lake")
+        if not lake:
+            self.skipTest("Execution integration requires Lake")
+        source_text = """typedef long long refine_index;
+typedef refine_index index_alias;
+index_alias next(index_alias x) { return x + 1; }
+refine_index negative(refine_index x) { return -x; }
+refine_index echo(refine_index x) { return x; }
+void sample(unsigned *values, refine_index n) {
+  index_alias a = next(n);
+  refine_index b = echo(negative(a));
+  values[0] = a > n && b < -n;
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-call-marked-") as directory:
+            metadata, _ = self.make_input(directory, source_text)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#guard ((Flow.execute unitCost (2 ^ 70) [] 1024 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some 1
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_function_call_short_circuit_conditional_and_loop(self):
+        lake = shutil.which("lake")
+        if not (lake and shutil.which("node")):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        examples = [
+            ("""typedef long long refine_index;
+int tick(unsigned *p, int value) { (*p)++; return value; }
+void sample(unsigned *values, refine_index n) {
+  unsigned i = 0;
+  unsigned a = n > 1 && tick(values, 1);
+  unsigned b = n > 1 ? tick(values, 2) : tick(values, 3);
+  unsigned c = (i++, tick(values, (int)i));
+  values[0] += a + b + c + i;
+}""", lambda n: [13 if n > 1 else 12] + [5] * (n - 1)),
+            ("""typedef long long refine_index;
+int below(refine_index *p, refine_index n) { return (*p)++ < n; }
+void sample(unsigned *values, refine_index n) {
+  refine_index i = 0;
+  while (below(&i, n)) values[i - 1]++;
+}""", lambda n: [6] * n),
+            ("""typedef long long refine_index;
+int below(refine_index *p, refine_index n) { return (*p)++ < n; }
+int keep(refine_index p, refine_index n) { return p < n; }
+void sample(unsigned *values, refine_index n) {
+  refine_index i = 0;
+  for (; below(&i, n); values[i - 1]++) { continue; }
+  i = 0;
+  do { values[i++]++; } while (keep(i, n));
+}""", lambda n: [7] * n),
+            ("""typedef long long refine_index;
+typedef refine_index index_alias;
+typedef refine_index (*Callback)(refine_index);
+index_alias increment(index_alias value) { return value + 1; }
+index_alias apply(Callback callback, index_alias value) { return (*callback)(value); }
+void sample(unsigned *values, refine_index n) {
+  Callback callback = increment;
+  values[0] = (unsigned)apply(callback, n);
+}""", lambda n: [n + 1] + [5] * (n - 1)),
+            ("""typedef long long refine_index;
+struct Pair { refine_index k; unsigned *p; };
+unsigned *identity(unsigned *p) { return p; }
+struct Pair make(unsigned *p, refine_index n) {
+  struct Pair result = {n, p}; return result;
+}
+void sample(unsigned *values, refine_index n) {
+  struct Pair pair = make(identity(values), n);
+  *pair.p = (unsigned)pair.k;
+}""", lambda n: [n] + [5] * (n - 1)),
+            ("""typedef long long refine_index;
+refine_index add(refine_index value, unsigned other) { return value + other; }
+unsigned narrow(refine_index value) { return (unsigned)value; }
+void sample(unsigned *values, refine_index n) {
+  values[0] = narrow(add(-n, 3u));
+}""", lambda n: [(3 - n) % (2 ** 32)] + [5] * (n - 1)),
+            ("""typedef long long refine_index;
+void touch(unsigned *p) { ++*p; }
+void sample(unsigned *values, refine_index n) {
+  ((void)touch(values), values[0]++);
+}""", lambda n: [7] + [5] * (n - 1)),
+            ("""typedef long long refine_index;
+void touch(unsigned *p) { ++*p; }
+void sample(unsigned *values, refine_index n) {
+  n > 1 ? touch(values) : touch(values);
+  ((void)touch(values), (void)touch(values));
+}""", lambda n: [8] + [5] * (n - 1)),
+            ("""typedef long long refine_index;
+refine_index change(refine_index x);
+refine_index change(refine_index x) {
+  refine_index result = x;
+  { refine_index x = 5; result += x; }
+  return result;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)change(n);
+}""", lambda n: [n + 5] + [5] * (n - 1)),
+            ("""typedef long long refine_index;
+refine_index inc(refine_index x) { return x + 1; }
+refine_index (*get(void))(refine_index) { return inc; }
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)get()(n);
+}""", lambda n: [n + 1] + [5] * (n - 1)),
+            ("""typedef long long refine_index;
+signed int add_one(signed int x) { return x + 1; }
+int invoke(int (*f)(int), int value) { return f(value); }
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)invoke(add_one, (int)n);
+}""", lambda n: [n + 1] + [5] * (n - 1)),
+        ]
+        with tempfile.TemporaryDirectory(prefix="refine-call-sequence-") as directory:
+            for source_text, expected in examples:
+                with self.subTest(source=source_text):
+                    metadata, source = self.make_input(directory, source_text)
+                    generated = self.emit(metadata)
+                    cases = [{"entry": "sample", "input": [5] * n,
+                              "output": expected(n), "cost": 0} for n in (1, 2, 4)]
+                    script = Path(directory) / "Generated.lean"
+                    script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 5, locals := fun _ => 0 }
+""" + "\n".join(
+                        "#guard ((Flow.execute unitCost " + str(len(case["input"])) +
+                        " [] 1024 program initial).map (fun r => (List.range " +
+                        str(len(case["input"])) +
+                        ").map (fun i => (r.state.mem i).toNat))) == some " +
+                        json.dumps(case["output"]) for case in cases
+                    ) + "\n", encoding="utf-8")
+                    checked = subprocess.run(
+                        [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                        text=True, encoding="utf-8", timeout=120,
+                    )
+                    self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                    self.compare_c(cases, [source], directory)
+
+    def test_recursive_calls_are_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="refine-call-reject-") as directory:
+            metadata, _ = self.make_input(
+                directory, "typedef long long refine_index;\n"
+                "refine_index recurse(refine_index x) { return x ? recurse(x-1) : 0; }\n"
+                "void sample(unsigned *values, refine_index n) { values[0] = (unsigned)recurse(n); }\n",
+            )
+            self.assertIn("recursive calls", self.emit(metadata, expected=1))
+
+    def test_implicit_and_explicit_return_charge_the_same(self):
+        lake = shutil.which("lake")
+        if not lake:
+            self.skipTest("Execution integration requires Lake")
+        source_text = """typedef long long refine_index;
+void implicit_return(unsigned *p) { (*p)++; }
+void explicit_return(unsigned *p) { (*p)++; return; }
+void sample(unsigned *values, refine_index n) {
+  if (n > 1) implicit_return(values); else explicit_return(values);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-call-cost-") as directory:
+            metadata, _ = self.make_input(directory, source_text)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
+def observed (n : Nat) :=
+  (Flow.execute unitCost n [] 1024 program initial).map (fun r => r.cost)
+#guard (observed 1).isSome
+#guard observed 1 == observed 2
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_marked_callback_accepts_converted_argument(self):
+        lake = shutil.which("lake")
+        if not lake:
+            self.skipTest("Execution integration requires Lake")
+        source_text = """typedef long long refine_index;
+refine_index inc(refine_index x) { return x + 1; }
+refine_index invoke(refine_index (*f)(refine_index)) { return f(1); }
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)invoke(inc);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-call-conversion-") as directory:
+            metadata, _ = self.make_input(directory, source_text)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#guard ((Flow.execute unitCost 1 [] 1024 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some 2
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_unsafe_function_pointer_cases_are_rejected(self):
+        examples = [
+            ("""typedef long long refine_index;
+void update(long long *p) { *p += 1; }
+void sample(unsigned *values, refine_index n) {
+  refine_index a[1] = {n};
+  update(a);
+  values[0] = (unsigned)a[0];
+}""", "pointer values cannot change marked-value annotations"),
+             ("""typedef long long refine_index;
+void update(long long **p) { **p += 1; }
+void sample(unsigned *values, refine_index n) {
+   refine_index a = n; refine_index *p = &a;
+   update(&p); values[0] = (unsigned)a;
+}""", "pointer values cannot change marked-value annotations"),
+             ("""typedef long long refine_index;
+void marked(refine_index *p) { *p += 1; }
+void unmarked(long long *p) { *p += 1; }
+void invoke(void (*f)(refine_index *), refine_index *p) { f(p); }
+void sample(unsigned *values, refine_index n) {
+   refine_index a = n; invoke(marked, &a); values[0] = (unsigned)a;
+}""", "indirect targets have incompatible marked-value annotations"),
+             ("""typedef long long refine_index;
+long long plain(long long x) { return x + 1; }
+refine_index invoke(refine_index (*f)(refine_index), refine_index x) { return f(x); }
+void sample(unsigned *values, refine_index n) {
+   values[0] = (unsigned)invoke(plain, n);
+}""", "pointer values cannot change marked-value annotations"),
+            ("""typedef long long refine_index;
+refine_index *identity(long long *p) { return p; }
+void sample(unsigned *values, refine_index n) {
+  long long a = 1; refine_index *p = identity(&a);
+  values[0] = (unsigned)*p;
+}""", "pointer values cannot change marked-value annotations"),
+            ("""typedef long long refine_index;
+long long *identity(long long *p) { return p; }
+void sample(unsigned *values, refine_index n) {
+  long long a = 1; refine_index *p = identity(&a);
+  values[0] = (unsigned)*p;
+}""", "pointer values cannot change marked-value annotations"),
+            ("""typedef long long refine_index;
+long long *identity(long long *p) { return p; }
+void sample(unsigned *values, refine_index n) {
+  long long a = 1; refine_index *p = 0;
+  p = identity(&a); values[0] = (unsigned)*p;
+}""", "pointer values cannot change marked-value annotations"),
+            ("""typedef long long refine_index;
+int first(int x) { return x; }
+long second(long x) { return x + 1; }
+int invoke(int (*f)(int), int x) { return f(x); }
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)invoke(first, (int)n);
+}""", "potentially compatible targets"),
+            ("""typedef long long refine_index;
+void use(refine_index n) { refine_index a[n]; a[0] = n; }
+void sample(unsigned *values, refine_index n) { use(n); }
+""", "variable-length array bounds"),
+        ]
+        with tempfile.TemporaryDirectory(prefix="refine-call-boundary-") as directory:
+            for source, diagnostic in examples:
+                with self.subTest(diagnostic=diagnostic):
+                    metadata, _ = self.make_input(directory, source)
+                    self.assertIn(diagnostic, self.emit(metadata, expected=1))
+
     def test_general_control_flow_matches_c(self):
         lake = shutil.which("lake")
         if not (lake and shutil.which("node")):

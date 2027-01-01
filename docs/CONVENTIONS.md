@@ -122,8 +122,8 @@ only when its executed bounds, indices, and arithmetic agree with the
 documented `Int` interpretation. For example, bubble sort's outer test is
 false for n = 0 in C; a normalized empty range must remain empty. A negative
 intermediate or mutable bound must not silently acquire a different meaning.
-Signed marked scalar expressions, array elements, and fields are supported;
-marked function boundaries remain Step 9 work.
+Signed marked scalar expressions, array elements, fields, and supported
+function arguments and returns retain their mathematical values.
 
 ## Initial input metadata
 
@@ -210,7 +210,7 @@ postfix/prefix flags, and empty `for` child slots are retained. The added
 `type.isIndexTypedef` flag identifies an actual source typedef chain
 ending in `refine_index`; it is **not** complete marked-expression domain
 propagation or execution semantics by itself. Scalar and memory lowering
-propagate marked values; function-boundary propagation belongs to Step 9.
+propagate marked values, including across supported function boundaries.
 
 Each source-bearing node has an absolute-file `span`: UTF-8 byte offsets
 (end exclusive), 1-based lines, and byte columns. Macro nodes use expansion
@@ -219,11 +219,10 @@ in Clang's `range` and `loc` fields. Type-only metadata may have a null span.
 
 The adapter accepts declarations, `for`/`while`/`do`/`switch`/`if` statements,
 array indexing, integer literals, operators, and casts needed for the
-first workflow, including named structs and fields. It inspects the entire
+first workflow, including named structs, fields, and calls. It inspects the entire
 input translation unit, not just the selected entry body. Unsupported node
-kinds, including calls,
-are reported with source locations rather
-than skipped. Globals, static/extern locals, variadic and volatile forms,
+kinds are reported with source locations rather than skipped.
+Globals, static/extern locals, variadic and volatile forms,
 and declarations from included files are also currently rejected.
 Ordinary macros in the single source file retain their locations.
 
@@ -277,13 +276,37 @@ Bitwise operations on marked integers remain unspecified and are rejected.
 Memory lowering supports local arrays and named structs, marked elements and
 fields, mutable indices, address-taking, pointer aliases, and supported
 memory operations within expressions. It preserves sequencing for defined C
-executions; operand order is fixed where C leaves it unspecified. Marked
-function arguments/returns and calls remain Step 9 work. Cross-type pointer
+executions; operand order is fixed where C leaves it unspecified. Cross-type pointer
 casts and byte-level reinterpretation of marked values are rejected. Local
-variable-length arrays are accepted only with the unshadowed size parameter
-as their one-dimensional bound; other bounds are rejected because Clang's
-JSON does not expose their evaluation. Shadowed struct and typedef names
-in memory lowering are also rejected.
+variable-length arrays are accepted only in the entry function, with its
+unshadowed size parameter as their one-dimensional bound; other bounds are
+rejected because Clang's JSON does not expose their evaluation. Shadowed
+struct and typedef names in memory lowering are also rejected.
+
+Function lowering supports internal direct calls and indirect calls through
+compatible function pointers, including pointers in structs, and scalar,
+pointer, and struct arguments and returns. Each nonrecursive function has
+distinct parameter, result, and local allocation sites. Sites are reused
+after a call returns; this is sound for the accepted acyclic call graph and
+well-defined C lifetimes, not a general recursive stack implementation.
+Function identities are distinct abstract pointer values. Indirect dispatch
+requires a valid internal target; a function pointer in a supplied heap must
+use that generated target's identity, not an external-object address.
+Generated identities may change when the source changes.
+Recursion, external calls, and variadic
+functions are rejected. Because possible indirect targets are determined
+conservatively from their signatures, a potential cycle or incompatible
+marked annotations among compatible targets is rejected even when a
+particular run would not select it. Indirect calls are also rejected if a
+potentially ABI-compatible target cannot be matched confidently. In programs
+with calls, pointer and callback initialization, assignment, arguments, and
+returns cannot change marked annotations in their types.
+
+Arguments are evaluated in the selected order, with logical and conditional
+short-circuiting and comma sequencing preserved. Parameter binding, return
+values, aggregate copies, call/return overhead, and the callee body contribute
+to modeled work. `Flow.call_cost_le` and `Flow.CostBound` allow a caller's
+proof to reuse a proved callee bound without unfolding its execution.
 
 The compiler JSON parser accepts AST nesting up to 512 levels; deeper input
 is rejected. The original compact u32/range path is retained for previously

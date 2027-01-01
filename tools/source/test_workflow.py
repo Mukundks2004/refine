@@ -292,6 +292,49 @@ end {self.module}
 """, encoding="utf-8")
         self.assertIn("VERIFIED:", self.cli("check", self.name))
 
+    def test_marked_call_complexity_uses_callee_bound(self):
+        self.require_lean()
+        metadata, _ = self.make_input(
+            self.directory, "typedef long long refine_index;\n"
+            "refine_index advance(refine_index x) { return x + 1; }\n"
+            "void sample(unsigned *values, refine_index n) {\n"
+            " values[0] = (unsigned)advance(n);\n}\n",
+        )
+        self.generate(metadata)
+        match = re.search(r"def (function_n\d+) : Flow :=", self.generated.read_text(encoding="utf-8"))
+        self.assertIsNotNone(match)
+        function = match.group(1)
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+private theorem callee_bound (n : Nat) :
+    Flow.CostBound unitCost n [] [] {function} 20 := by
+  apply Flow.CostBound.weaken
+  · unfold {function}
+    repeat first
+      | apply Flow.CostBound.seq
+      | apply Flow.CostBound.returnFlow
+      | apply Flow.CostBound.atom; simp [EnvBound]
+  · simp [budget, Scalar.work, Pointer.work, eventWork, unitCost]
+theorem complexity : Flow.HasComplexity unitCost program growth := by
+  refine ⟨100, 1, ?_⟩
+  intro n hn fuel state result he
+  have bound : Flow.CostBound unitCost n [] [] program 100 := by
+    apply Flow.CostBound.weaken
+    · unfold program
+      repeat first
+        | exact callee_bound n
+        | apply Flow.CostBound.seq
+        | apply Flow.CostBound.call
+        | apply Flow.CostBound.atom; simp [EnvBound]
+    · simp [budget, Scalar.work, Pointer.work, SignedIndex.work, unitCost]
+  have hc := bound.sound fuel state result he
+  simp [growth]
+  omega
+end {self.module}
+""", encoding="utf-8")
+        self.assertIn("VERIFIED:", self.cli("check", self.name))
+
     def test_proof_preservation_and_failed_generation(self):
         metadata, source = self.sample()
         self.generate(metadata)

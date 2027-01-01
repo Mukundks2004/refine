@@ -10,6 +10,7 @@ inductive Flow where
   | switch : Scalar → List (Option Scalar × Flow) → Flow
   | label : Nat → Flow → Flow
   | switchJump : Scalar → List (Option Scalar × Nat) → Flow → Flow
+  | call : Flow → Flow
   | breakFlow | continueFlow | returnFlow
 
 namespace Flow
@@ -130,6 +131,12 @@ def execute (model : CostModel) (n : Nat) (env : List Nat) :
       let result ← enter model n env fuel target body tested.1
       let control := if result.control = .breakFlow then Control.normal else result.control
       some ⟨result.state, control, cost + result.cost⟩
+  | fuel + 1, .call body, state => do
+    let result ← execute model n env fuel body state
+    match result.control with
+    | .breakFlow | .continueFlow => none
+    | .normal | .returnFlow =>
+      some ⟨result.state, .normal, model.charge n .branch + result.cost⟩
   | _ + 1, .breakFlow, state =>
     some ⟨state, .breakFlow, model.charge n .branch⟩
   | _ + 1, .continueFlow, state =>
@@ -272,6 +279,7 @@ private theorem execute_succ_and_cases (model : CostModel) (n : Nat) (env : List
         | some target =>
           simp only [h]
           exact bind_extends (ihj target body _) (fun _ => extends_refl _)
+      case call body => exact bind_extends (ihe body state) (fun _ => extends_refl _)
       case breakFlow => exact extends_refl _
       case continueFlow => exact extends_refl _
       case returnFlow => exact extends_refl _
@@ -340,6 +348,7 @@ private theorem execute_succ_and_cases (model : CostModel) (n : Nat) (env : List
           · simp only [h, ite_false]
             exact ihj target body state
         case switchJump => exact extends_refl _
+        case call => exact extends_refl _
         case breakFlow => exact extends_refl _
         case continueFlow => exact extends_refl _
         case returnFlow => exact extends_refl _
@@ -424,6 +433,107 @@ theorem seq_cost_le (model : CostModel) (n : Nat) (env : List Nat) (a b : Flow)
       · simp [hfirst, hnormal] at hexec
         subst result
         omega
+
+theorem call_cost_le (model : CostModel) (n : Nat) (env : List Nat) (body : Flow)
+    (pre : State → Prop) (bound : Nat)
+    (hbody : ∀ fuel state result, pre state →
+      execute model n env fuel body state = some result → result.cost ≤ bound) :
+    ∀ fuel state result, pre state →
+      execute model n env fuel (.call body) state = some result →
+      result.cost ≤ model.charge n .branch + bound := by
+  intro fuel state result hpre hexec
+  cases fuel with
+  | zero => simp [execute] at hexec
+  | succ fuel =>
+    simp only [execute] at hexec
+    cases hbodyExec : execute model n env fuel body state with
+    | none => simp [hbodyExec] at hexec
+    | some inner =>
+      have hcost := hbody fuel state inner hpre hbodyExec
+      cases hc : inner.control <;> simp [hbodyExec, hc] at hexec
+      all_goals subst result
+      all_goals simp_all
+
+inductive CostBound (model : CostModel) (n : Nat) (env caps : List Nat) : Flow → Nat → Prop
+  | atom (cmd : Cmd) (henv : EnvBound env caps) :
+      CostBound model n env caps (.atom cmd) (budget model n caps cmd)
+  | seq {a b : Flow} {aCost bCost : Nat} :
+      CostBound model n env caps a aCost → CostBound model n env caps b bCost →
+      CostBound model n env caps (.seq a b) (aCost + bCost)
+  | branch (test : Scalar) {yes no : Flow} {yesCost noCost : Nat} :
+      CostBound model n env caps yes yesCost → CostBound model n env caps no noCost →
+      CostBound model n env caps (.branch test yes no)
+        (test.work model n + model.charge n .branch + max yesCost noCost)
+  | call {body : Flow} {cost : Nat} :
+      CostBound model n env caps body cost →
+      CostBound model n env caps (.call body) (model.charge n .branch + cost)
+  | breakFlow : CostBound model n env caps .breakFlow (model.charge n .branch)
+  | continueFlow : CostBound model n env caps .continueFlow (model.charge n .branch)
+  | returnFlow : CostBound model n env caps .returnFlow (model.charge n .branch)
+  | proven {program : Flow} {cost : Nat}
+      (bound : ∀ fuel state result, execute model n env fuel program state = some result →
+        result.cost ≤ cost) :
+      CostBound model n env caps program cost
+  | weaken {program : Flow} {cost larger : Nat} :
+      CostBound model n env caps program cost → cost ≤ larger →
+      CostBound model n env caps program larger
+
+theorem CostBound.sound {model : CostModel} {n : Nat} {env caps : List Nat}
+    {program : Flow} {bound : Nat} (h : CostBound model n env caps program bound) :
+    ∀ fuel state result, execute model n env fuel program state = some result →
+      result.cost ≤ bound := by
+  induction h with
+  | atom cmd henv =>
+    intro fuel state result hexec
+    cases fuel with
+    | zero => simp [execute] at hexec
+    | succ fuel =>
+      simp [execute] at hexec
+      subst result
+      exact run_cost_le_budget model cmd henv state
+  | @seq a b aCost bCost ha hb iha ihb =>
+    intro fuel state result hexec
+    exact seq_cost_le model n env a b (fun _ => True) (fun _ => True) aCost bCost
+      (by intros; exact ⟨iha _ _ _ ‹_›, fun _ => trivial⟩)
+      (by intros; exact ihb _ _ _ ‹_›) fuel state result trivial hexec
+  | @branch test yes no yesCost noCost ha hb iha ihb =>
+    intro fuel state result hexec
+    cases fuel with
+    | zero => simp [execute] at hexec
+    | succ fuel =>
+      simp only [execute] at hexec
+      by_cases ht : (test.eval n env state).2 ≠ 0
+      · simp [ht] at hexec
+        cases he : execute model n env fuel yes (test.eval n env state).1 with
+        | none => simp [he] at hexec
+        | some inner =>
+          have hc := iha fuel _ inner he
+          simp [he] at hexec
+          subst result
+          simp only [Result.addCost]
+          omega
+      · simp [ht] at hexec
+        cases he : execute model n env fuel no (test.eval n env state).1 with
+        | none => simp [he] at hexec
+        | some inner =>
+          have hc := ihb fuel _ inner he
+          simp [he] at hexec
+          subst result
+          simp only [Result.addCost]
+          omega
+  | @call body cost hb ih =>
+    intro fuel state result hexec
+    exact call_cost_le model n env body (fun _ => True) cost
+      (by intros; exact ih _ _ _ ‹_›) fuel state result trivial hexec
+  | breakFlow | continueFlow | returnFlow =>
+    intro fuel state result hexec
+    cases fuel <;> simp [execute] at hexec
+    all_goals subst result
+    all_goals simp
+  | proven bound => exact bound
+  | weaken _ hle ih =>
+    intro fuel state result hexec
+    exact Nat.le_trans (ih fuel state result hexec) hle
 
 theorem loop_cost_le (model : CostModel) (n : Nat) (env : List Nat) (test : Scalar)
     (body step : Flow) (inv : State → Prop) (rank : State → Nat) (bodyBound stepBound : Nat)

@@ -514,8 +514,8 @@ and concrete mutable-loop and nested-label executions agree with C. The
 original bounded examples retain their short proofs. General-flow bounds
 concern successful executions and do not prove termination. Gate B1 passes
 for this supported slice. Mutable array indices and marked memory were
-delivered in Step 8; function frames and value-carrying returns remain
-Step 9 work.
+delivered in Step 8; nonrecursive function frames and value-carrying returns
+were delivered in Step 9.
 
 ### Step 8: memory, arrays, structs, and pointers
 
@@ -557,8 +557,8 @@ complexity proofs, concrete C comparisons, abstract large-value tests, and
 the existing BubbleSort proof all pass.
 The heap uses disjoint input and local allocation identities and assumes
 well-defined C lifetimes and valid, correctly typed accesses. Cross-type
-pointer casts and marked byte reinterpretation are rejected. Only the
-unshadowed size parameter is accepted as a variable-length array bound;
+pointer casts and marked byte reinterpretation are rejected. Variable-length
+arrays are limited to the entry function's unshadowed size parameter;
 other bounds are rejected rather than losing their effects. See
 `docs\CONVENTIONS.md` for the supported slice and its limitations.
 
@@ -583,6 +583,16 @@ returns; cover callbacks, calls mutating an array, nested calls, and passing
 function pointers through structs. Compare results and memory effects with
 C where the interpretations agree, preserve declaration identity across
 scopes, and complete a generated complexity proof involving a marked call.
+
+**Completed for the supported slice:** Nonrecursive internal direct and indirect calls, value,
+pointer and struct parameters/returns, marked values, callbacks, and call
+sequencing are implemented. The generated marked-call complexity proof
+reuses a separately proved callee bound. Focused C/Lean comparisons, Lean
+library checks, BubbleSort, and feasibility regressions pass. Two Lean
+subprocesses timed out during broader runs; their affected cases passed
+isolated retries. Recursive and external calls remain unsupported;
+indirect-call analysis conservatively rejects potential cycles and
+conflicting marked annotations. See `docs\CONVENTIONS.md`.
 
 ### Step 10: recursion
 

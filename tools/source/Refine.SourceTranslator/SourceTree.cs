@@ -11,7 +11,7 @@ internal sealed class SourceTree
         "CompoundStmt", "DeclStmt", "ForStmt", "IfStmt", "NullStmt", "BinaryOperator",
         "CompoundAssignOperator", "UnaryOperator", "IntegerLiteral", "CharacterLiteral", "DeclRefExpr",
         "ImplicitCastExpr", "CStyleCastExpr", "ParenExpr", "ArraySubscriptExpr", "MemberExpr",
-        "InitListExpr", "ImplicitValueInitExpr",
+        "InitListExpr", "ImplicitValueInitExpr", "CallExpr",
         "ConditionalOperator", "WhileStmt", "DoStmt", "SwitchStmt", "CaseStmt",
         "DefaultStmt", "BreakStmt", "ContinueStmt", "ReturnStmt", "ConstantExpr",
     ];

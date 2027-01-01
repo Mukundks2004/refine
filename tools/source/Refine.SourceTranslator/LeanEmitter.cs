@@ -112,7 +112,7 @@ internal sealed partial class LeanEmitter(JsonObject report)
             namespace {ns}
             open Refine.HighLevel
 
-            def program : {(flowMode ? "Flow" : "Cmd")} :=
+            {(functionDefinitions.Count == 0 ? "" : string.Join("\n", functionDefinitions) + "\n")}def program : {(flowMode ? "Flow" : "Cmd")} :=
               {command}
 
             def growth (n : Nat) : Nat := n ^ {input.Complexity.Growth.Exponent}

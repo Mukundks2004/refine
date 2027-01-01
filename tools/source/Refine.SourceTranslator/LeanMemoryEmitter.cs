@@ -20,12 +20,14 @@ internal sealed partial class LeanEmitter
     private int memoryAllocation;
     private string memorySizeName = "";
     private bool memorySizeShadowed;
+    private bool callMode;
 
     private static string MemoryAddress(int allocation) =>
         $".address (Address.local {allocation - 1} 0)";
 
     private string EmitMemoryFlow(JsonObject ast, JsonObject body)
     {
+        callMode = Walk(ast).Any(node => Kind(node) == "CallExpr");
         memorySizeName = Text(Walk(ast).Single(node => Text(node, "id") == sizeId), "name");
         memorySizeShadowed = Walk(body).Any(node =>
             Kind(node) == "VarDecl" && Text(node, "name") == memorySizeName);
@@ -52,6 +54,8 @@ internal sealed partial class LeanEmitter
             MemoryTypeOf(Walk(ast).Single(node => Text(node, "id") == arrayId)));
         memoryObjects.Add(sizeId, size);
         memoryObjects.Add(arrayId, array);
+        if (callMode)
+            RegisterFunctions(ast);
         var bodyText = FlowStatement(body, new([], [Affine.Variable(sizeId)]));
         return $".seq (.atom (.scalarEval (.memoryWrite ({size.Address}) 0 true true (.index .size)))) " +
             $"(.seq (.atom (.pointerEval (.write ({array.Address}) (.address (Address.mk 0 0))))) ({bodyText}))";
@@ -68,6 +72,8 @@ internal sealed partial class LeanEmitter
     {
         name = string.Join(" ", name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
             .Where(part => part is not ("const" or "restrict")));
+        if (Regex.IsMatch(name, @"\(\s*\*\s*\)\s*\("))
+            return new("functionPointer", name, 4, 4);
         var arrayPointer = Regex.Match(name, @"^(.*?)\(\s*\*\s*\)((?:\[[0-9]+\])+)$");
         if (arrayPointer.Success)
             return new("pointer", name, 4, 4,
@@ -83,7 +89,8 @@ internal sealed partial class LeanEmitter
                 Element: element.Name, Count: count);
         }
         var variableArray = Regex.Match(name, @"^(.*)\[([A-Za-z_][A-Za-z_0-9]*)\]$");
-        if (variableArray.Success && variableArray.Groups[2].Value == memorySizeName && !memorySizeShadowed)
+        if (variableArray.Success && variableArray.Groups[2].Value == memorySizeName &&
+            !memorySizeShadowed && currentFunction is null)
         {
             var element = MemoryTypeName(variableArray.Groups[1].Value, node);
             if (element.Kind == "array")
@@ -163,6 +170,8 @@ internal sealed partial class LeanEmitter
     private string MemoryLValue(JsonObject node, Scope scope)
     {
         node = Bare(node);
+        if (callMode && callResults.TryGetValue(Text(node, "id"), out var result))
+            return result.Address;
         var children = Kids(node);
         switch (Kind(node))
         {
@@ -196,6 +205,8 @@ internal sealed partial class LeanEmitter
 
     private string MemoryPointer(JsonObject node, Scope scope)
     {
+        if (callMode && callResults.TryGetValue(Text(node, "id"), out var result))
+            return $".read ({result.Address})";
         var children = Kids(node);
         var kind = Kind(node);
         if (kind == "ParenExpr")
@@ -205,6 +216,7 @@ internal sealed partial class LeanEmitter
             return Text(node, "castKind") switch
             {
                 "ArrayToPointerDecay" => MemoryLValue(children.Single(), scope),
+                "FunctionToPointerDecay" => FunctionDesignator(children.Single(), scope),
                 "NullToPointer" => ".null",
                 "LValueToRValue" => $".read ({MemoryLValue(children.Single(), scope)})",
                 "NoOp" => MemoryPointer(children.Single(), scope),
@@ -232,7 +244,9 @@ internal sealed partial class LeanEmitter
         {
             var op = Text(node, "opcode");
             if (op == "&")
-                return MemoryLValue(children.Single(), scope);
+                return Kind(Bare(children.Single())) == "DeclRefExpr" &&
+                    functionById.ContainsKey(Reference(children.Single()))
+                    ? FunctionAddress(children.Single()) : MemoryLValue(children.Single(), scope);
             if (op is "++" or "--")
             {
                 var type = MemoryTypeOf(node);
@@ -260,7 +274,11 @@ internal sealed partial class LeanEmitter
                 return $"{left} ({MemoryPointer(children[1], scope)})";
             }
             if (op == "=")
+            {
+                if (callMode)
+                    CheckMarkedPointerArgument(MemoryTypeOf(children[0]), children[1]);
                 return $".write ({MemoryLValue(children[0], scope)}) ({MemoryPointer(children[1], scope)})";
+            }
             if (op is "+" or "-")
             {
                 var pointerFirst = MemoryTypeOf(children[0]).Kind == "pointer";
@@ -284,7 +302,7 @@ internal sealed partial class LeanEmitter
     }
 
     private bool MemoryIsPointer(JsonObject node) =>
-        MemoryTypeOf(node).Kind == "pointer";
+        MemoryTypeOf(node).Kind is "pointer" or "functionPointer";
 
     private ScalarValue MemoryScalarRead(JsonObject node, Scope scope)
     {
@@ -368,8 +386,12 @@ internal sealed partial class LeanEmitter
         }
         if (Kind(initial) == "ImplicitValueInitExpr")
             return MemoryZero(type, address, scope);
-        if (type.Kind == "pointer")
+        if (type.Kind is "pointer" or "functionPointer")
+        {
+            if (callMode)
+                CheckMarkedPointerArgument(type, initial);
             return $".pointerEval (.write ({address}) ({MemoryPointer(initial, scope)}))";
+        }
         var value = type.Scalar.Marked ? ScalarOperand(initial, scope) : ScalarExpression(initial, scope);
         return $".scalarEval (.memoryWrite ({address}) {type.Scalar.Width} {BoolText(type.Scalar.Signed)} " +
             $"{BoolText(type.Scalar.Marked)} ({value.Text}))";
@@ -377,7 +399,7 @@ internal sealed partial class LeanEmitter
 
     private string MemoryZero(MemoryType type, string address, Scope scope)
     {
-        if (type.Kind == "pointer")
+        if (type.Kind is "pointer" or "functionPointer")
             return $".pointerEval (.write ({address}) .null)";
         if (type.Kind == "scalar")
             return $".scalarEval (.memoryWrite ({address}) {type.Scalar.Width} " +
@@ -412,6 +434,15 @@ internal sealed partial class LeanEmitter
         var children = Kids(node);
         if (Kind(node) is "NullStmt" or "TypedefDecl")
             return ".skip";
+        if (Canonical(node) == "void")
+        {
+            if (Kind(node) == "CallExpr" || completedVoidExpressions.Contains(Text(node, "id")))
+                return ".skip";
+            if (Kind(node) is "CStyleCastExpr" or "ParenExpr")
+                return MemoryStatement(children.Single(), scope);
+            if (Kind(node) == "BinaryOperator" && Text(node, "opcode") == ",")
+                return Sequence(children.Select(child => MemoryStatement(child, scope)));
+        }
         if (Kind(node) == "VarDecl")
             return MemoryDeclare(node, scope);
         if (Kind(node) == "BinaryOperator" && Text(node, "opcode") == "=" &&

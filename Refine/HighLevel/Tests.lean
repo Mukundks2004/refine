@@ -63,6 +63,17 @@ def memoryExample : Cmd :=
 #guard (Flow.execute unitCost 0 [] 20
   (.loop false none (.atom .skip) (.atom .skip)) zeroState).isNone
 
+def callExample : Flow :=
+  .seq (.call (.seq (.atom (.set 0 (.const 7)))
+    (.seq .returnFlow (.atom (.set 0 (.const 9))))))
+    (.atom (.set 1 (.local 0)))
+
+#guard ((Flow.execute unitCost 0 [] 20 callExample zeroState).map
+  (fun r => (r.state.locals 1).toNat)) == some 7
+#guard ((Flow.execute unitCost 0 [] 20 callExample zeroState).map
+  (fun r => r.cost)) == some 6
+#guard (Flow.execute unitCost 0 [] 4 (.call .breakFlow) zeroState).isNone
+
 example (n : Nat) :
     ∀ fuel state result, 0 ≤ state.indices 0 →
       Flow.execute unitCost n [] fuel
@@ -193,6 +204,8 @@ def checkReference : IO Unit := do
 #print axioms Flow.loop_control_cost_le
 #print axioms Flow.loop_unconditional_cost_le
 #print axioms Flow.seq_cost_le
+#print axioms Flow.call_cost_le
+#print axioms Flow.CostBound.sound
 #print axioms Flow.atom_complexity_iff
 #print axioms Flow.execute_more
 #print axioms Flow.execute_deterministic

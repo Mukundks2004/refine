@@ -191,6 +191,9 @@ internal sealed partial class LeanEmitter
 
     private ScalarValue ScalarExpression(JsonObject node, Scope scope)
     {
+        if (callMode && callResults.TryGetValue(Text(node, "id"), out var result) &&
+            result.Type.Kind == "scalar")
+            return new($".memoryRead ({result.Address})", result.Type.Scalar);
         if (memoryMode && MemoryIsPointer(node))
             return new($".pointerNonzero ({MemoryPointer(node, scope)})", IntType);
         var children = Kids(node);
