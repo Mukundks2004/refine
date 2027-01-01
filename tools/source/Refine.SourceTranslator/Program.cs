@@ -89,7 +89,7 @@ internal static class Program
             if (workspace is not null)
                 workspace.Generate(new LeanEmitter(report).Emit(input, workspace.Module),
                     metadataPath, source, metadataHash, sourceHash,
-                    tree.UsesAllocationHeader ? allocationHeaderHash : null);
+                    tree.UsesAllocationHeader ? allocationHeaderHash : null, input.Complexity.LeanClaim);
             else
                 Console.Write(emitLean ? new LeanEmitter(report).Emit(input)
                     : report.ToJsonString(new JsonSerializerOptions

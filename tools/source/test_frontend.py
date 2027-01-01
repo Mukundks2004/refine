@@ -152,6 +152,10 @@ void sample(unsigned *values, refine_index n) {}
                             "growth": {"kind": "power", "exponent": -1}}},
             {"complexity": {"kind": "worst_case_upper",
                             "growth": {"kind": "power", "exponent": 1, "extra": 0}}},
+            {"complexity": {"kind": "worst_case_tight", "growth": {"kind": "power", "exponent": 1}}},
+            {"complexity": {"kind": "worst_case_upper", "growth": {"kind": "power"}}},
+            {"complexity": {"kind": "expected_upper", "growth": {"kind": "lean", "exponent": 1}}},
+            {"complexity": {"kind": "unknown", "growth": {"kind": "lean"}}},
             {"arrays": None}, {"complexity": None}, {"source": None},
             {"arrays": {"values": {"length_parameter": "wrong", "element_type": "u32",
                                    "access": "read_write"}}},
@@ -170,21 +174,35 @@ void sample(unsigned *values, refine_index n) {}
                     self.run_frontend(path, expected=1)
 
     def test_bad_entry_annotations_and_types_are_rejected(self):
+        prefix = "typedef long long refine_index; "
+        readonly = {"values": {
+            "element_type": "u32", "length_parameter": "n", "access": "read_only",
+        }}
         cases = [
-            ("typedef long long refine_index; void other(unsigned *values, refine_index n) {}",
-             "definition of entry"),
-            ("void sample(unsigned *values, long long n) {}", "size parameter"),
-            ("typedef long long refine_index; void sample(int *values, refine_index n) {}",
-             "unsigned int *"),
+            (prefix + "void other(unsigned *values, refine_index n) {}", "definition of entry", {}),
+            ("void sample(unsigned *values, long long n) {}", "size parameter", {}),
+            (prefix + "void sample(int *values, refine_index n) {}", "unsigned int *", {}),
             ("typedef int refine_index; void sample(unsigned *values, refine_index n) {}",
-             "typedef of long long"),
-            ("typedef long long refine_index; int sample(unsigned *values, refine_index n) {}",
-             "return void"),
+             "typedef of long long", {}),
+            (prefix + "unsigned *sample(unsigned *values, refine_index n) { return values; }",
+             "return void or a supported integral type", {}),
+            (prefix + "int sample(unsigned *values, refine_index n, int *key) { return *key; }",
+             "supported integral types", {"scalar_parameters": ["key"]}),
+            (prefix + "int sample(unsigned *values, refine_index n, int key) { return key; }",
+             "entry parameters must match", {"scalar_parameters": ["other"]}),
+            (prefix + "int sample(unsigned *values, refine_index n, int key) { return key; }",
+             "entry parameters must match", {}),
+            (prefix + "void sample(unsigned *values, refine_index n) {}",
+             "read_only arrays require const elements", {"arrays": readonly}),
+            (prefix + "void sample(const unsigned *values, refine_index n) {}",
+             "read_write arrays require non-const elements", {}),
+            (prefix + "void sample(unsigned *values, refine_index n) {}",
+             "duplicate input parameter", {"scalar_parameters": ["n"]}),
         ]
         with tempfile.TemporaryDirectory(prefix="refine-entry-") as directory:
-            for source, diagnostic in cases:
-                with self.subTest(source=source):
-                    path, _ = self.make_input(directory, source)
+            for source, diagnostic, metadata in cases:
+                with self.subTest(source=source, metadata=metadata):
+                    path, _ = self.make_input(directory, source, **metadata)
                     self.assertIn(diagnostic, self.run_frontend(path, expected=1).stderr)
 
     def test_compiler_and_unsupported_source_diagnostics(self):

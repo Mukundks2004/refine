@@ -13,6 +13,7 @@ internal sealed class InputDescription
     public required string Entry { get; init; }
     public required string SizeParameter { get; init; }
     public required Dictionary<string, ArrayDescription> Arrays { get; init; }
+    public string[] ScalarParameters { get; init; } = [];
     public required string Model { get; init; }
     public required ComplexityDescription Complexity { get; init; }
 
@@ -45,12 +46,24 @@ internal sealed class InputDescription
                 array.LengthParameter != input.SizeParameter ||
                 !(array.ElementType is "u32" or "refine_index" or "double" ||
                   Regex.IsMatch(array.ElementType ?? "", @"\Astruct [A-Za-z_][A-Za-z_0-9]*\z")) ||
-                array.Access != "read_write")
+                array.Access is not ("read_write" or "read_only"))
                 throw new FrontendException(
-                    "array must be read_write u32, refine_index, double, or a named struct, with length_parameter = size_parameter");
+                    "array must be read_write or read_only u32, refine_index, double, or a named struct, " +
+                    "with length_parameter = size_parameter");
         }
-        if (input.Complexity is not { Kind: "worst_case_upper", Growth: { Kind: "power", Exponent: >= 0 } })
-            throw new FrontendException("complexity must be a worst_case_upper power with nonnegative exponent");
+        if (input.ScalarParameters is null)
+            throw new FrontendException("scalar_parameters must be an array of C identifiers");
+        var names = new HashSet<string>(input.Arrays.Keys, StringComparer.Ordinal) { input.SizeParameter };
+        foreach (var name in input.ScalarParameters)
+        {
+            CheckIdentifier(name, "scalar parameter");
+            if (!names.Add(name))
+                throw new FrontendException($"duplicate input parameter '{name}'");
+        }
+        if (input.Complexity is not { Kind: "worst_case_upper", Growth: { Kind: "power", Exponent: >= 0 } } &&
+            input.Complexity?.LeanClaim is null)
+            throw new FrontendException(
+                "complexity must be a worst_case_upper power with nonnegative exponent, or a supported Lean claim");
         return input;
     }
 
@@ -85,10 +98,24 @@ internal sealed class ComplexityDescription
 {
     public required string Kind { get; init; }
     public required GrowthDescription Growth { get; init; }
+
+    [JsonIgnore]
+    public LeanClaimDescription? LeanClaim => Growth is { Kind: "lean", Exponent: null } ? Kind switch
+    {
+        "worst_case_upper" => new("WorstCaseUpper", "Input"),
+        "worst_case_tight" => new("WorstCaseTight", "Input"),
+        "amortized_upper" => new("AmortizedUpper", "Sequence"),
+        "amortized_tight" => new("AmortizedTight", "Sequence"),
+        "expected_upper" => new("ExpectedUpper", "Distribution"),
+        "expected_tight" => new("ExpectedTight", "Distribution"),
+        _ => null,
+    } : null;
 }
+
+internal sealed record LeanClaimDescription(string Predicate, string Workload);
 
 internal sealed class GrowthDescription
 {
     public required string Kind { get; init; }
-    public required int Exponent { get; init; }
+    public int? Exponent { get; init; }
 }

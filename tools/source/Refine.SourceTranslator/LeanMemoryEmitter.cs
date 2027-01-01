@@ -21,6 +21,7 @@ internal sealed partial class LeanEmitter
     private string memorySizeName = "";
     private bool memorySizeShadowed;
     private bool callMode;
+    private MemoryObject? entryResult;
 
     private static string StaticMemoryAddress(int allocation) =>
         $".address (Address.local {allocation - 1} 0)";
@@ -39,6 +40,7 @@ internal sealed partial class LeanEmitter
 
     private string EmitMemoryFlow(JsonObject ast, JsonObject body)
     {
+        var returnType = Text(report, "entryReturnType");
         callMode = HasEvaluatedCall(ast);
         memorySizeName = Text(Walk(ast).Single(node => Text(node, "id") == sizeId), "name");
         memorySizeShadowed = Walk(body).Any(node =>
@@ -64,15 +66,76 @@ internal sealed partial class LeanEmitter
         var array = NewMemoryObject(MemoryTypeOf(Walk(ast).Single(node => Text(node, "id") == arrayId)));
         memoryObjects.Add(sizeId, size);
         memoryObjects.Add(arrayId, array);
+        var scalarParameters = ((JsonArray?)report["scalarParameterIds"] ?? [])
+            .Select(node => node?.GetValue<string>() ?? "").ToArray();
+        var initialize = new List<string>
+        {
+            $".atom (.scalarEval (.memoryWrite ({size.Address}) 0 true true (.index .size)))",
+            $".atom (.pointerEval (.write ({array.Address}) (.address (Address.mk 0 0))))",
+        };
+        for (var index = 0; index < scalarParameters.Length; index++)
+        {
+            var id = scalarParameters[index];
+            var parameter = Walk(ast).Single(node => Text(node, "id") == id);
+            var type = MemoryTypeOf(parameter);
+            var item = NewMemoryObject(type);
+            memoryObjects.Add(id, item);
+            var value = new ScalarValue($".local {index}", type.Scalar);
+            initialize.Add($".atom (.scalarEval ({MemoryScalarWrite(item.Address, type.Scalar, value)}))");
+        }
         if (callMode)
             RegisterFunctions(ast);
+        if (returnType != "void")
+            entryResult = callMode ? functionById[Text(report, "entryId")].Result :
+                NewMemoryObject(MemoryTypeName(returnType, report));
         var bodyText = FlowStatement(body, new([], [Affine.Variable(sizeId)]));
-        var entry = $".seq (.atom (.scalarEval (.memoryWrite ({size.Address}) 0 true true (.index .size)))) " +
-            $"(.seq (.atom (.pointerEval (.write ({array.Address}) (.address (Address.mk 0 0))))) ({bodyText}))";
+        var entry = initialize.AsEnumerable().Reverse().Aggregate(bodyText,
+            (tail, command) => $".seq ({command}) ({tail})");
         if (!useRecursiveCalls)
             return entry;
         BuildRecursiveFunctions(bodyText);
         return $".linked functions {memoryAllocation} ({entry})";
+    }
+
+    private string EmitExtendedEntryInterface(InputDescription input, bool typedInput)
+    {
+        var parameters = input.ScalarParameters.Select((name, index) => (Name: name, Lean: $"arg{index}")).ToArray();
+        var order = parameters.Length == 0 ? "" :
+            "-- Scalar parameters: " + string.Join(", ", parameters.Select(p => $"{p.Lean} = {p.Name}")) + "\n";
+        var arguments = parameters.Length == 0 ? "" : " " + string.Join(" ", parameters.Select(p => p.Lean));
+        var binders = parameters.Length == 0 ? "" : $" ({arguments.TrimStart()} : Int)";
+        var initialValue = typedInput ? "heap" : "values";
+        var inputBinder = typedInput ? "(heap : Memory)" : "(values : List (BitVec 32))";
+        var sizeBinder = typedInput ? " n" : "";
+        var sizeExpr = typedInput ? "n" : "values.length";
+        var state = typedInput ? "mem := fun _ => 0, locals := fun _ => 0, heap := heap, inputIsWord := false"
+            : "mem := fun i => values[i]?.getD 0, locals := fun _ => 0";
+        var scalarState = parameters.Length == 0 ? "" :
+            ",\n    scalars := fun " + string.Join(" ", parameters.Select((p, i) => $"| {i} => {p.Lean}")) + " | _ => 0";
+        var helpers = $$"""
+            {{order}}def initialState {{inputBinder}}{{binders}} : State :=
+              { {{state}}{{scalarState}} }
+
+            def executeInput (fuel{{sizeBinder}} : Nat) {{inputBinder}}{{binders}} : Option Flow.Result :=
+              Flow.execute unitCost {{sizeExpr}} [] fuel program (initialState {{initialValue}}{{arguments}})
+
+            """;
+        if (entryResult is not { } result)
+            return helpers + "\n";
+        var type = result.Type.Scalar;
+        var isBool = type.Width == 1;
+        var address = useRecursiveCalls ? $"r.state.frames.base + {result.Site - 1}" : $"{result.Site - 1}";
+        var pattern = type.Marked ? ".index value" : $".integer {type.Width} {BoolText(type.Signed)} value";
+        var value = isBool ? "(value != 0)" : "value";
+        return helpers + "\n" + $$"""
+            def returnValue (r : Flow.Result) : Option {{(isBool ? "Bool" : "Int")}} :=
+              if r.control = .returnFlow then
+                match r.state.readMemory (Address.local ({{address}}) 0) with
+                | {{pattern}} => some {{value}}
+                | _ => none
+              else none
+
+            """ + "\n";
     }
 
     private MemoryType MemoryTypeOf(JsonObject node)

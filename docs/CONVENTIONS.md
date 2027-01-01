@@ -143,7 +143,7 @@ function arguments and returns retain their mathematical values.
 
 Each acceptance configuration is a UTF-8 `*.refine.json` file beside its C
 source. Paths are relative to the metadata file, not to the invoking shell.
-This explicit format describes one in-place array and a marked size
+This explicit format describes one array and a marked size
 parameter; it does not restrict the final requested C scope. The element
 type may be `u32`, `refine_index`, `double`, or `struct Name`.
 
@@ -168,34 +168,43 @@ type may be `u32`, `refine_index`, `double`, or `struct Name`.
 }
 ```
 
-Version 1 has exactly the fields shown. `entry`, `size_parameter`, and
-array keys are ASCII C identifiers identifying actual declarations; they
-are not Lean expressions.
-`length_parameter` means exactly that many initialized, writable elements,
-not the array's physical capacity. The valid-input predicate also requires
-nonnegative size and well-defined C execution. A pointer need not be
-dereferenced when the logical length is zero.
+Version 1 accepts the fields shown and the optional `scalar_parameters`
+list (for example, `["key"]`). `entry`, `size_parameter`, array keys, and
+scalar parameter names are ASCII C identifiers identifying actual
+declarations; they are not Lean expressions. `length_parameter` means
+exactly that many initialized elements, not the array's physical capacity.
+Use `access: "read_only"` for pointers to `const` elements and
+`"read_write"` for writable elements. Read-only inputs must not be written
+through a cast or alias. The valid-input contract also requires nonnegative
+size and well-defined C execution. A pointer need not be dereferenced when
+the logical length is zero.
 
 `growth` describes n^exponent for a nonnegative integer exponent: 0 means
-constant, 1 linear, 2 quadratic. This is the first milestone's metadata
-grammar, not automatic inference or a promise to limit future bounds to
-polynomials. `worst_case_upper` quantifies over all valid input contents of
-each size. `unit` selects the specification's first cost policy; it is not
-a source-supplied arbitrary expression.
+constant, 1 linear, 2 quadratic, when `growth.kind` is `"power"`.
+Alternatively use `"growth": { "kind": "lean" }` to define a custom
+growth function and input domain in the generated workspace's user-owned
+`Claim.lean`. This works with `worst_case_upper`, `worst_case_tight`,
+`amortized_upper`, `amortized_tight`, `expected_upper`, and `expected_tight`.
+Growth is a proposed conclusion, not automatic inference. `unit` selects
+the specification's first cost policy; it is not a source-supplied
+arbitrary expression. See the [custom claim guide](GETTING-STARTED.md#use-a-custom-complexity-claim).
 
-The Step 2 frontend rejects unknown/duplicate/missing fields, unknown
+The frontend rejects unknown/duplicate/missing required fields, unknown
 versions, absent entry definitions, mismatched parameter types, and
-unsupported growth forms. Initial entries must return `void` and have
-exactly the configured element pointer and marked size parameters.
-Typedef aliases are accepted; merely writing unmarked `long long` is not
-the same as using `refine_index`. This validates metadata, not program
-safety or the claimed complexity.
+unsupported growth forms. The entry must have exactly the configured element
+pointer, marked size, and named scalar parameters. Scalar parameters and
+non-`void` returns may use supported integer types, including `_Bool` and
+`refine_index`. Typedef aliases are accepted; merely writing unmarked
+`long long` is not the same as using `refine_index` for size. Entry
+pointer, floating-point, and struct returns are not supported. This
+validates the signature, not program safety or the claimed complexity.
 
 | Metadata file in `examples\c` | Entry | Claimed growth |
 | --- | --- | --- |
 | `bubble_sort.refine.json` | `feasibility_bubble_sort` | n^2 |
 | `prefix_sum.refine.json` | `feasibility_prefix_sum` | n |
 | `increment_all.refine.json` | `increment_all` | n |
+| `linear_search.refine.json` | `linear_search` | n |
 
 Bubble sort and prefix sum retain the existing manually encoded Lean
 reference and its completed complexity proofs. Increment-all is a fresh
@@ -212,8 +221,8 @@ partial report is emitted on failure. Compiler processes have a 60-second
 timeout. This is an inspection interface, not the final Lean output CLI.
 
 The report includes the target, compiler version, source path, selected
-entry/size/array declaration IDs, supplied growth exponent, declaration
-table, and typed Clang AST. Declaration IDs and references are remapped
+entry/size/array declaration IDs, power exponent or Lean claim kind,
+declaration table, and typed Clang AST. Declaration IDs and references are remapped
 from compiler memory addresses to deterministic IDs for unchanged input.
 Function, compound-statement, and `for` scopes remain distinct; shadowed
 declarations are not merged by name. `previousDecl` and type-alias links
@@ -252,9 +261,10 @@ use a fixed-range DSL; the lowering mode checks those conditions separately.
 to stdout, or a source-located error to stderr with nonzero exit and empty
 stdout. The default JSON-report mode is unchanged. The generated namespace
 is `Refine.Generated.F_<entry>` with `program : Cmd` for bounded ranges
-or `program : Flow` for general control, and
-`growth n := n ^ exponent`. The growth is only the proposed conclusion;
-changing it does not change `program`. The source identity hashes UTF-8
+or `program : Flow` for general control. Power metadata emits
+`growth n := n ^ exponent`; Lean claim metadata leaves growth in the
+user-owned `Claim.lean` for workspaces. Changing growth does not change
+`program`. The source identity hashes UTF-8
 text with CRLF normalized to LF, making artifacts checkout-independent.
 
 Current statements include compound/null statements, scalar local
@@ -388,8 +398,15 @@ that refer to mutable values use the memory path when the simpler paths
 cannot represent them.
 
 Generated typed-input workspaces expose `initialState (heap : Memory)` and
-`executeInput (fuel n : Nat) (heap : Memory)`; the existing `u32` interface
-is unchanged.
+`executeInput (fuel n : Nat) (heap : Memory)`. With a scalar parameter or
+result, `u32` workspaces use `executeInput (fuel : Nat) (values : List (BitVec 32))`.
+In both cases, scalar arguments are appended as `Int` binders in metadata
+order and converted to their C types on entry. Integral return values are
+exposed by `returnValue (r : Flow.Result)`, which returns `Option Int` or
+`Option Bool` for `_Bool`. `none` means the result does not contain a
+scalar return; `executeInput` itself returns `none` when the fuel runs
+out. The original runners for `void` entries without scalar arguments
+keep their signatures.
 
 A compact range must declare one initialized marked counter, have a nonnegative
 constant lower bound, test `counter < bound`, and increment by `++`.
@@ -518,22 +535,26 @@ PATH]` and `check NAME` directly inside this Lake project. Default name:
 
 The workspace is `Refine\Workspace\<name>`:
 
-- `Generated.lean` contains the formatted program, supplied growth,
+- `Generated.lean` contains the formatted program, growth for power metadata,
   `initialState`, and `executeInput`. It imports the shared library, not
   copied proof infrastructure. Its namespace is `Refine.Workspace.<name>`.
   The header records the generator format, pinned compiler/target/model,
   normalized source identity, and metadata identity.
-- `Proof.lean` imports that module and declares one user-facing
+- `Claim.lean` is created only for Lean claim metadata. It is user-owned and
+  declares the asymptotic size domain, valid workloads, and growth function.
+- `Proof.lean` declares one user-facing `complexity` theorem. For power metadata
+  it imports the generated module and uses
   `complexity : HasComplexity unitCost program growth` theorem for `Cmd`,
-  or `Flow.HasComplexity unitCost program growth` for `Flow`. It starts
-  with an explicitly unfinished `sorry`. No reference solution is imported.
-  The theorem bounds actual execution uniformly over arbitrary sizes and
-  initial states; the proposed bound is a conclusion, never a premise.
+  or `Flow.HasComplexity unitCost program growth` for `Flow`, uniformly over
+  sizes and initial states. For Lean claim metadata it imports `Claim.lean`
+  and uses the selected predicate for that claim and generated program.
+  It starts with an explicitly unfinished `sorry`. The proposed bound is
+  a conclusion, never a premise. No reference solution is imported.
 - `generation.json` records project-relative input paths, generator/target
   versions, and normalized source/metadata/generated-program hashes.
 
-Existing proof files are never opened for writing or replaced, even if a
-new source/growth makes their proof invalid. New proofs are staged and
+Existing claim and proof files are never opened for writing or replaced, even
+if a new source or claim makes their proof invalid. New user files are staged and
 published without overwrite; generated files are flushed to same-directory
 temporary files and atomically renamed into place. The snapshot is committed
 last. Multi-file publication is not a single filesystem transaction:
@@ -542,11 +563,11 @@ rejects. Compiler/lowering failures publish nothing; temporary files are
 cleaned on normal error paths. Unowned program files are not overwritten.
 
 `check` rejects missing/stale/modified generation snapshots, builds the
-actual proof, kernel-checks its type against the generated program/growth,
+actual proof, kernel-checks its type against the generated program and exact claim,
 and audits transitive axioms. Only `propext`, `Quot.sound`, and
 `Classical.choice` are allowed. Direct or helper admissions, custom axioms,
 and a theorem of a different type cannot pass. It rechecks source identity
-and proof/snapshot stability before printing `VERIFIED`. Nonzero exit means
+and claim/proof/snapshot stability before printing `VERIFIED`. Nonzero exit means
 no completed/current proof was confirmed. Merely generating files or
 successfully building a `sorry` does not verify a bound.
 

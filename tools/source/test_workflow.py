@@ -26,6 +26,7 @@ class WorkflowTests(unittest.TestCase):
         self.name = self.directory.name
         self.module = "Refine.Workspace." + self.name
         self.generated = self.directory / "Generated.lean"
+        self.claim = self.directory / "Claim.lean"
         self.proof = self.directory / "Proof.lean"
         self.manifest = self.directory / "generation.json"
 
@@ -63,6 +64,9 @@ open Refine.HighLevel
 end {self.module}
 """, encoding="utf-8")
         self.assertIn("VERIFIED:", self.cli("check", self.name))
+        self.verify_observation(observation, guards)
+
+    def verify_observation(self, observation, guards):
         checked = subprocess.run(
             [shutil.which("lake"), "env", "lean", "-DrelaxedAutoImplicit=false", "--stdin"],
             cwd=frontend.ROOT, input=f"import {self.module}.Generated\n"
@@ -101,6 +105,74 @@ def observe (input : List (BitVec 32)) : List Nat :=
 """, (f"#guard observe {values} == {expected}" for values, expected in fixtures))
         self.compare_c([{"entry": "sample", "input": values, "output": expected}
                         for values, expected in fixtures], [source], self.directory)
+
+    def test_linear_search_returns_membership_without_mutating_input(self):
+        self.require_lean()
+        if not shutil.which("node"):
+            self.skipTest("C comparison requires Node.js")
+        self.generate(frontend.EXAMPLES / "linear_search.refine.json")
+        example = frontend.ROOT / "Refine" / "Workspace" / "LinearSearch" / "Proof.lean"
+        self.proof.write_text(example.read_text(encoding="utf-8").replace(
+            "Refine.Workspace.LinearSearch", self.module), encoding="utf-8")
+        self.assertIn("VERIFIED:", self.cli("check", self.name))
+        fixtures = [
+            ([], 0, 0), ([7, 9], 7, 1), ([7, 9], 9, 1),
+            ([7, 9], 8, 0), ([0, 4294967295], 4294967295, 1),
+        ]
+        self.verify_observation("""
+def observe (input : List (BitVec 32)) (key : Int) : Option (Option Int × List Nat) :=
+  (executeInput 128 input key).map fun r =>
+    (returnValue r, (List.range input.length).map fun i => (r.state.mem i).toNat)
+""", (f"#guard observe {values} {key} == some (some {answer}, {values})"
+      for values, key, answer in fixtures))
+        self.compare_c([{"entry": "linear_search", "input": values, "args": [key],
+                         "returned": answer, "output": values} for values, key, answer in fixtures],
+                       [frontend.EXAMPLES / "linear_search.c"], self.directory)
+
+    def test_boolean_and_recursive_scalar_entry_results(self):
+        self.require_lean()
+        if not shutil.which("node"):
+            self.skipTest("C comparison requires Node.js")
+        arrays = {"values": {"element_type": "u32", "length_parameter": "n", "access": "read_only"}}
+        cases = [
+            ("""typedef long long refine_index;
+typedef const unsigned Element;
+_Bool sample(Element *values, refine_index n, _Bool enabled) {
+  return enabled && n != 0 && values[0] != 0;
+}
+""", ["enabled"], [0], [
+                ([], [1], 0, "false"), ([1], [0], 0, "false"), ([1], [1], 1, "true"),
+            ]),
+            ("""typedef long long refine_index;
+typedef int Result;
+Result sample(const unsigned *values, refine_index n, int base, int step) {
+  if (!n) return base;
+  return sample(values, n - 1, base, step) + step;
+}
+""", ["step", "base"], [1, 0], [
+                ([], [-11, 3], -11, "(-11)"), ([1, 2], [-11, 3], -5, "(-5)"),
+            ]),
+        ]
+        for source, names, metadata_order, fixtures in cases:
+            with self.subTest(parameters=names):
+                metadata, c_file = self.make_input(
+                    self.directory, source, arrays=arrays, scalar_parameters=names)
+                self.generate(metadata)
+                guards = []
+                for values, args, _, result in fixtures:
+                    lean_args = " ".join(f"({args[i]})" for i in metadata_order)
+                    guards.append(f"#guard (executeInput 128 {values} {lean_args}).bind "
+                                  f"returnValue == some {result}")
+                checked = subprocess.run(
+                    [shutil.which("lake"), "env", "lean", "-DrelaxedAutoImplicit=false", "--stdin"],
+                    cwd=frontend.ROOT, input=self.generated.read_text(encoding="utf-8") +
+                    f"\nopen {self.module}\n" + "\n".join(guards) + "\n",
+                    capture_output=True, text=True, encoding="utf-8", timeout=120,
+                )
+                self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                self.compare_c([{"entry": "sample", "input": values, "args": args,
+                                 "returned": answer, "output": values}
+                                for values, args, answer, _ in fixtures], [c_file], self.directory)
 
     def test_acceptance_marked_spread(self):
         self.require_lean()
@@ -582,6 +654,248 @@ end {self.module}
             self.assertEqual(path.read_bytes(), contents)
         self.assertFalse(list(self.directory.glob(".refine-*.tmp")))
         self.assertIn("stale", self.cli("check", self.name, expected=1))
+
+    def claim_file(self, declarations):
+        self.claim.write_text(f"""import {self.module}.Generated
+import Refine.HighLevel.Claims
+
+namespace {self.module}
+open Refine.HighLevel Claims
+{declarations}
+end {self.module}
+""", encoding="utf-8")
+
+    def claim_proof(self, declarations):
+        self.proof.write_text(f"""import {self.module}.Claim
+
+namespace {self.module}
+open Refine.HighLevel Claims
+{declarations}
+end {self.module}
+""", encoding="utf-8")
+
+    def test_lean_claim_tight_growth_and_exact_audit(self):
+        self.require_lean()
+        metadata, _ = self.make_input(self.directory, """typedef long long refine_index;
+void sample(unsigned *values, refine_index n) {
+  for (refine_index i = 0; i < n; ++i) values[i]++;
+}""", complexity={"kind": "worst_case_tight", "growth": {"kind": "lean"}})
+        self.generate(metadata)
+        self.assertNotIn("def growth", self.generated.read_text(encoding="utf-8"))
+        self.assertIn("sorryAx", self.cli("check", self.name, expected=1))
+        definitions = """
+def fromLength (metric : Nat × Nat → Nat) : Claim Input where
+  Size := Nat × Nat
+  scale := Prod.fst
+  valid := fun sizes i => i.length = metric sizes
+  cofinal threshold := ⟨(threshold, 0), ⟨metric (threshold, 0), initialState []⟩, Nat.le_refl _, rfl⟩
+  growth := metric
+
+def logarithmic := fromLength fun (n, _) => 1 + Nat.log2 n
+def linearithmic := fromLength fun (n, _) => (n + 1) * (1 + Nat.log2 n)
+def fractional := fromLength fun (n, _) => 1 + Nat.sqrt n
+def multivariate := fromLength fun (rows, cols) => (rows + 1) * (cols + 1)
+
+def larger : Claim Input :=
+  { logarithmic with growth := fun sizes => (sizes.1 + 1) * (1 + Nat.log2 sizes.1) }
+
+def narrower : Claim Input where
+  Size := Nat × Nat
+  scale := Prod.fst
+  valid := fun sizes i => i.length = 1 + Nat.log2 sizes.1 ∧ sizes.2 = 0
+  cofinal threshold := ⟨(threshold, 0), ⟨1 + Nat.log2 threshold, initialState []⟩, Nat.le_refl _, rfl, rfl⟩
+  growth := fun sizes => 1 + Nat.log2 sizes.1
+"""
+        proof = """
+private theorem rangeWork (step : Nat → State → State × Nat)
+    (h : ∀ i s, (step i s).2 = 15) (start count : Nat) (s : State) :
+    (runRange 1 1 step start count s).2 = 1 + 17 * count := by
+  induction count generalizing start s with
+  | zero => rfl
+  | succ n ih =>
+    simp only [runRange, ih, h, Nat.mul_succ]
+    omega
+
+private theorem actualWork (n : Nat) (s : State) : (run unitCost n [] program s).2 = 9 + 17*n := by
+  simp only [program, run, Index.eval, Nat.sub_zero, refine_cost]
+  rw [rangeWork (h := by intro i t; rfl)]
+  omega
+
+private theorem tightFromLength (metric : Nat × Nat → Nat)
+    (positive : ∀ sizes, 0 < metric sizes) :
+    WorstCaseTight (cmd unitCost program) (fromLength metric) := by
+  constructor
+  · refine ⟨26, 0, by decide, ?_⟩
+    rintro sizes i cost _ hin ⟨final, hex⟩
+    change i.length = metric sizes at hin
+    change run unitCost i.length [] program i.state = (final, cost) at hex
+    have eq := (congrArg Prod.snd hex).symm.trans (actualWork i.length i.state)
+    change cost ≤ 26 * metric sizes * 1
+    have pos := positive sizes
+    omega
+  · refine ⟨1, 0, by decide, ?_⟩
+    rintro sizes _ ⟨i, hi⟩
+    refine ⟨i, (run unitCost i.length [] program i.state).2, hi, ⟨_, rfl⟩, ?_⟩
+    change i.length = metric sizes at hi
+    change metric sizes * 1 ≤ 1 * (run unitCost i.length [] program i.state).2
+    rw [actualWork]
+    omega
+
+theorem complexity : WorstCaseTight (cmd unitCost program) CLAIM :=
+  tightFromLength _ (by intro sizes; POSITIVE)
+"""
+        positives = {
+            "logarithmic": "change 0 < 1 + Nat.log2 sizes.1; omega",
+            "linearithmic": "exact Nat.mul_pos (by omega) (by omega)",
+            "fractional": "change 0 < 1 + Nat.sqrt sizes.1; omega",
+            "multivariate": "exact Nat.mul_pos (by omega) (by omega)",
+        }
+        original = self.generated.read_bytes()
+        for name, positive in positives.items():
+            with self.subTest(growth=name):
+                self.claim_file(definitions + f"\ndef claim := {name}")
+                self.claim_proof(proof.replace("CLAIM", name).replace("POSITIVE", positive))
+                self.assertIn("VERIFIED: WorstCaseTight", self.cli("check", self.name))
+                self.assertEqual(self.generated.read_bytes(), original)
+        self.claim_file(definitions + "\ndef claim := logarithmic")
+        self.claim_proof(proof.replace("CLAIM", "logarithmic").replace(
+            "POSITIVE", positives["logarithmic"]))
+        theorem = self.proof.read_text(encoding="utf-8")
+        self.generate(metadata)
+        self.assertIn("def claim := logarithmic", self.claim.read_text(encoding="utf-8"))
+        self.assertEqual(self.proof.read_text(encoding="utf-8"), theorem)
+        self.assertEqual(self.generated.read_bytes(), original)
+
+        self.proof.write_text(f"""import {self.module}.Generated
+import Refine.HighLevel.Claims
+namespace {self.module}
+open Refine.HighLevel Claims
+namespace Independent
+{definitions}
+end Independent
+open Independent
+{proof.replace("CLAIM", "logarithmic").replace("POSITIVE", positives["logarithmic"])}
+end {self.module}
+""", encoding="utf-8")
+        self.assertIn("VERIFIED: WorstCaseTight", self.cli("check", self.name))
+        for changed in ("larger", "narrower"):
+            with self.subTest(wrong_claim=changed):
+                self.claim_file(definitions + f"\ndef claim := {changed}")
+                self.assertIn("type mismatch", self.cli("check", self.name, expected=1).lower())
+        self.claim_file(definitions + "\ndef claim := logarithmic")
+        self.proof.write_text(theorem.replace("theorem complexity", "theorem tight").replace(
+            f"end {self.module}", f"""theorem complexity : WorstCaseUpper (cmd unitCost program) claim :=
+  tight.1
+end {self.module}"""), encoding="utf-8")
+        self.assertIn("type mismatch", self.cli("check", self.name, expected=1).lower())
+
+        self.claim_proof("""
+private def otherModel : CostModel := ⟨fun _ _ => 0⟩
+theorem complexity : WorstCaseTight (cmd otherModel program) claim := by sorry
+""")
+        self.assertIn("type mismatch", self.cli("check", self.name, expected=1).lower())
+        self.proof.write_text(theorem.replace("theorem complexity", "theorem tight").replace(
+            f"end {self.module}", f"""theorem complexity : WorstCaseTight (cmd unitCost program) claim :=
+  ⟨tight.1, by sorry⟩
+end {self.module}"""), encoding="utf-8")
+        self.assertIn("sorryAx", self.cli("check", self.name, expected=1))
+        self.proof.write_text(theorem, encoding="utf-8")
+        self.claim_file(definitions + "\ndef claim : Claim Input := { logarithmic with cofinal := by sorry }")
+        self.assertIn("sorryAx", self.cli("check", self.name, expected=1))
+        self.claim.unlink()
+        self.assertIn("claim file is missing", self.cli("check", self.name, expected=1))
+
+    def test_lean_claim_sequence_and_distribution_use_completed_flow_costs(self):
+        self.require_lean()
+        source = """typedef long long refine_index;
+int sample(unsigned *values, refine_index n) { return 1; }
+"""
+        fixture = """
+def evaluated (n : Nat) (s : State) : Flow.Result :=
+  (Flow.execute unitCost n [] 16 program s).getD ⟨s, .normal, 0⟩
+
+def charge : Nat := (evaluated 0 (initialState [])).cost
+
+private theorem performed (n : Nat) (s : State) :
+    flow unitCost program n s (evaluated n s).state charge :=
+  ⟨16, evaluated n s, rfl, rfl, rfl⟩
+
+private theorem actual {n : Nat} {s final : State} {cost : Nat}
+    (h : flow unitCost program n s final cost) : cost = charge := by
+  obtain ⟨fuel, r, h, _, hc⟩ := h
+  have e := Flow.execute_deterministic unitCost n [] program s h
+    (show Flow.execute unitCost n [] 16 program s = some (evaluated n s) from rfl)
+  have sameCost : r.cost = (evaluated n s).cost := congrArg Flow.Result.cost e
+  exact hc.symm.trans (sameCost.trans (show (evaluated n s).cost = charge from rfl))
+"""
+        modes = [
+            ("amortized_upper", "AmortizedUpper", """
+def claim : Claim Sequence where
+  Size := Nat
+  scale := id
+  valid := fun n s => s.lengths.length = n + 1
+  cofinal threshold :=
+    ⟨threshold, ⟨List.replicate (threshold + 1) 1, initialState [], by simp⟩, Nat.le_refl _, by simp⟩
+  growth := fun _ => charge
+""", """
+private theorem trace_cost {ns : List Nat} {s final : State} {cost : Nat}
+    (h : ExecutesSequence (flow unitCost program) ns s final cost) :
+    cost = charge * ns.length := by
+  induction h with
+  | nil => simp
+  | cons hstep _ ih => simp [actual hstep, ih, Nat.mul_succ, Nat.add_comm]
+
+theorem complexity : AmortizedUpper (flow unitCost program) claim := by
+  refine ⟨1, 0, by decide, ?_⟩
+  rintro n input cost _ _ ⟨_, h⟩
+  exact Nat.le_of_eq (trace_cost h)
+"""),
+            ("expected_tight", "ExpectedTight", """
+def trial (n : Nat) : Distribution :=
+  ⟨[⟨⟨n, initialState []⟩, 2, by decide⟩, ⟨⟨n + 1, initialState []⟩, 3, by decide⟩], by simp⟩
+
+def claim : Claim Distribution where
+  Size := Nat
+  scale := id
+  valid := fun n d => d = trial n
+  cofinal threshold := ⟨threshold, trial threshold, Nat.le_refl _, rfl⟩
+  growth := fun _ => charge
+""", """
+private theorem support_cost {xs : List WeightedInput} {work : Nat}
+    (h : ExecutesSupport (flow unitCost program) xs work) :
+    work = (xs.map WeightedInput.weight).sum * charge := by
+  induction h with
+  | nil => simp
+  | cons hstep _ ih => simp [actual hstep, ih, Nat.add_mul]
+
+private theorem trial_cost (n : Nat) :
+    expectedWork (flow unitCost program) (trial n) (2 * charge + (3 * charge + 0)) :=
+  .cons (performed _ _) (.cons (performed _ _) .nil)
+
+theorem complexity : ExpectedTight (flow unitCost program) claim := by
+  constructor
+  · constructor
+    · intro n d hd
+      change d = trial n at hd
+      subst d
+      exact ⟨_, trial_cost n⟩
+    · refine ⟨1, 0, by decide, ?_⟩
+      intro n d work _ _ h
+      simpa [claim, Distribution.mass, Nat.mul_comm] using Nat.le_of_eq (support_cost h)
+  · refine ⟨1, 0, by decide, ?_⟩
+    intro n _ _
+    exact ⟨trial n, _, rfl, trial_cost n, by simp [claim, trial, Distribution.mass]; omega⟩
+"""),
+        ]
+        for kind, label, claim, proof in modes:
+            with self.subTest(kind=kind):
+                metadata, _ = self.make_input(
+                    self.directory, source, complexity={"kind": kind, "growth": {"kind": "lean"}})
+                self.generate(metadata)
+                claim_fixture, proof_fixture = fixture.split("\nprivate theorem performed", 1)
+                self.claim_file(claim_fixture + claim)
+                self.claim_proof("\nprivate theorem performed" + proof_fixture + proof)
+                self.assertIn(f"VERIFIED: {label}", self.cli("check", self.name))
 
     def test_unowned_files_and_directory_conflicts_are_not_overwritten(self):
         metadata, _ = self.sample()

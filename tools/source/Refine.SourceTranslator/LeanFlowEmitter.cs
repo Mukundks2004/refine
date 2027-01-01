@@ -85,12 +85,13 @@ internal sealed partial class LeanEmitter
                     return ".returnFlow";
                 if (children.Length == 1)
                 {
-                    if (callMode && currentFunction is not null)
+                    var result = currentFunction is null ? entryResult : currentFunction.Result;
+                    if (result is not null || callMode && currentFunction is not null)
                     {
-                        var calls = PrepareCalls(children[0], scope);
-                        if (currentFunction.Result is not null)
-                            calls.Add($".atom ({MemoryInitialize(node, currentFunction.Result.Type,
-                                currentFunction.Result.Address, children[0], scope)})");
+                        var calls = callMode ? PrepareCalls(children[0], scope) : [];
+                        if (result is not null)
+                            calls.Add($".atom ({MemoryInitialize(node, result.Type,
+                                result.Address, children[0], scope)})");
                         else if (Kind(children[0]) != "CallExpr")
                             calls.Add($".atom ({MemoryStatement(children[0], scope)})");
                         calls.Add(".returnFlow");

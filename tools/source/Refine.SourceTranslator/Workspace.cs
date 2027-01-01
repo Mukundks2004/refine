@@ -14,6 +14,7 @@ internal sealed class Workspace(string root, string name)
     private readonly string directory = Path.Combine(root, "Refine", "Workspace", name);
     public string Module => $"Refine.Workspace.{name}";
     private string GeneratedPath => Path.Combine(directory, "Generated.lean");
+    private string ClaimPath => Path.Combine(directory, "Claim.lean");
     private string ProofPath => Path.Combine(directory, "Proof.lean");
     private string ManifestPath => Path.Combine(directory, "generation.json");
 
@@ -47,12 +48,14 @@ internal sealed class Workspace(string root, string name)
 
     public void Generate(
         string generated, string metadata, string source, string metadataHash, string sourceHash,
-        string? allocationHeaderHash)
+        string? allocationHeaderHash, LeanClaimDescription? leanClaim)
     {
         if (HashFile(metadata) != metadataHash || HashFile(source) != sourceHash ||
             !AllocationHeaderMatches(allocationHeaderHash))
             throw new FrontendException("input changed during translation; no output was replaced; run generate again");
-        foreach (var path in new[] { GeneratedPath, ProofPath, ManifestPath })
+        string[] paths = leanClaim is null ? [GeneratedPath, ProofPath, ManifestPath] :
+            [GeneratedPath, ClaimPath, ProofPath, ManifestPath];
+        foreach (var path in paths)
             if (Directory.Exists(path))
                 throw new FrontendException($"output path is a directory; no output was replaced: {path}");
         if (File.Exists(GeneratedPath) && File.ReadLines(GeneratedPath).FirstOrDefault() != Marker)
@@ -65,18 +68,32 @@ internal sealed class Workspace(string root, string name)
         var manifest = new Manifest(GeneratorVersion, Target, Module,
             Path.GetRelativePath(root, metadata), Path.GetRelativePath(root, source),
             metadataHash, sourceHash, Hash(generated), allocationHeaderHash);
-        var predicate = generated.Contains("\ndef program : Flow :=", StringComparison.Ordinal)
-            ? "Flow.HasComplexity" : "HasComplexity";
-        var proof = $"""
-            -- This file is yours. Regeneration never overwrites it.
-            -- Replace sorry with your proof; the check command rejects unfinished proofs.
+        var flowProgram = IsFlowProgram(generated);
+        var claimModule = leanClaim is null ? "Generated" : "Claim";
+        var claim = leanClaim is null ? null : $"""
+            -- This file is yours. Set the sizes, valid inputs, and growth; regeneration preserves it.
             import {Module}.Generated
+            import Refine.HighLevel.Claims
 
             namespace {Module}
 
             open Refine.HighLevel
 
-            theorem complexity : {predicate} unitCost program growth := by
+            def claim : Claims.Claim Claims.{leanClaim.Workload} := by
+              sorry
+
+            end {Module}
+            """ + "\n";
+        var proof = $"""
+            -- This file is yours. Regeneration never overwrites it.
+            -- Replace sorry with your proof; the check command rejects unfinished proofs.
+            import {Module}.{claimModule}
+
+            namespace {Module}
+
+            open Refine.HighLevel
+
+            theorem complexity : {ClaimType(flowProgram, leanClaim)} := by
               sorry
 
             end {Module}
@@ -94,24 +111,28 @@ internal sealed class Workspace(string root, string name)
             stream.Flush(flushToDisk: true);
             return path;
         }
-        var created = false;
+        bool CreateUserFile(string path, string contents)
+        {
+            if (File.Exists(path))
+                return false;
+            var temp = Stage(contents);
+            try
+            {
+                File.Move(temp, path, overwrite: false);
+                return true;
+            }
+            catch (IOException) when (File.Exists(path))
+            {
+                return false;
+            }
+        }
+        bool created, claimCreated;
         try
         {
             var programTemp = Stage(generated);
             var manifestTemp = Stage(JsonSerializer.Serialize(manifest, JsonOptions) + "\n");
-            if (!File.Exists(ProofPath))
-            {
-                var proofTemp = Stage(proof);
-                try
-                {
-                    File.Move(proofTemp, ProofPath, overwrite: false);
-                    created = true;
-                }
-                catch (IOException) when (File.Exists(ProofPath))
-                {
-                    // Another generation created the user-owned proof first.
-                }
-            }
+            claimCreated = claim is not null && CreateUserFile(ClaimPath, claim);
+            created = CreateUserFile(ProofPath, proof);
             File.Move(programTemp, GeneratedPath, overwrite: true);
             File.Move(manifestTemp, ManifestPath, overwrite: true);
         }
@@ -121,6 +142,8 @@ internal sealed class Workspace(string root, string name)
                 File.Delete(path);
         }
         Console.WriteLine($"Generated: {Path.GetRelativePath(root, GeneratedPath)}");
+        if (leanClaim is not null)
+            Console.WriteLine($"Claim {(claimCreated ? "created (unfinished)" : "preserved")}: {Path.GetRelativePath(root, ClaimPath)}");
         Console.WriteLine($"Proof {(created ? "created (unfinished)" : "preserved (not checked)")}: {Path.GetRelativePath(root, ProofPath)}");
         Console.WriteLine($"Check: .\\refine.ps1 check {name}");
     }
@@ -128,46 +151,75 @@ internal sealed class Workspace(string root, string name)
     private static bool AllocationHeaderMatches(string? hash) => hash is null ||
         Program.FindAllocationHeader() is { } path && HashFile(path) == hash;
 
+    private static bool IsFlowProgram(string generated) =>
+        generated.Contains("\ndef program : Flow :=", StringComparison.Ordinal);
+
+    private string ClaimType(bool flow, LeanClaimDescription? claim, bool qualified = false)
+    {
+        var highLevel = qualified ? "Refine.HighLevel." : "";
+        var workspace = qualified ? Module + "." : "";
+        if (claim is null)
+            return $"{highLevel}{(flow ? "Flow." : "")}HasComplexity {highLevel}unitCost {workspace}program {workspace}growth";
+        return $"{highLevel}Claims.{claim.Predicate} " +
+            $"({highLevel}Claims.{(flow ? "flow" : "cmd")} {highLevel}unitCost {workspace}program) {workspace}claim";
+    }
+
     public async Task Check()
     {
-        EnsureCurrent();
+        var manifestHash = File.Exists(ManifestPath) ? HashFile(ManifestPath) : "";
+        var manifest = EnsureCurrent();
+        var metadata = Path.GetFullPath(manifest.Metadata, root);
+        var leanClaim = InputDescription.Load(metadata).Complexity.LeanClaim;
+        if (leanClaim is not null && !File.Exists(ClaimPath))
+            throw new FrontendException($"claim file is missing: {ClaimPath}; run generate");
+        var claimHash = leanClaim is null ? null : HashFile(ClaimPath);
         if (!File.Exists(ProofPath))
             throw new FrontendException($"proof file is missing: {ProofPath}; run generate");
         var proofHash = HashFile(ProofPath);
-        var manifestHash = HashFile(ManifestPath);
         var generated = File.ReadAllText(GeneratedPath);
-        var flowProgram = generated.Contains("\ndef program : Flow :=", StringComparison.Ordinal);
+        var flowProgram = IsFlowProgram(generated);
         var guardedCalls = generated.Contains(
             "-- Indirect calls are guarded: recursive or reentrant executions are unsupported.",
             StringComparison.Ordinal);
-        var predicate = flowProgram ? "Refine.HighLevel.Flow.HasComplexity" : "Refine.HighLevel.HasComplexity";
         Console.WriteLine($"Checking {Module}.complexity ...");
-        var built = await Program.Run("lake", ["build", Module + ".Proof"],
+        string[] targets = leanClaim is null ? ["build", Module + ".Generated", Module + ".Proof"] :
+            ["build", Module + ".Generated", Module + ".Claim", Module + ".Proof"];
+        var built = await Program.Run("lake", targets,
             workingDirectory: root, timeoutSeconds: 300, label: "Lean build");
         Console.Write(built.Output);
         Console.Error.Write(built.Diagnostics);
-        var script = $"""
-            import {Module}.Proof
-            open Refine.HighLevel
-            example : {predicate} Refine.HighLevel.unitCost {Module}.program {Module}.growth :=
-              {Module}.complexity
-            #print axioms {Module}.complexity
+        var claimImport = leanClaim is null ? "" : $"import {Module}.Claim\n";
+        var script = $$"""
+            import Lean.Util.CollectAxioms
+            import {{Module}}.Generated
+            {{claimImport}}import {{Module}}.Proof
+
+            theorem refineChecked : {{ClaimType(flowProgram, leanClaim, qualified: true)}} :=
+              {{Module}}.complexity
+
+            open Lean in
+            run_cmd do
+              let axioms <- collectAxioms ``refineChecked
+              let unsupported := axioms.filter fun a =>
+                !([``propext, ``Quot.sound, ``Classical.choice].contains a)
+              unless unsupported.isEmpty do
+                logError m!"proof is unfinished or uses unsupported axioms: {unsupported}"
             """;
-        var audit = await Program.Run("lake", ["env", "lean", "--stdin"],
+        await Program.Run("lake", ["env", "lean", "--stdin"],
             standardInput: script, workingDirectory: root, timeoutSeconds: 120, label: "Lean proof audit");
-        var matches = Regex.Matches(audit.Output, @"depends on axioms: \[([^\]]*)\]");
-        if (matches.Count == 1)
-        {
-            var axioms = matches[0].Groups[1].Value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-            var unsupported = axioms.Except(["propext", "Quot.sound", "Classical.choice"]).ToArray();
-            if (unsupported.Length != 0)
-                throw new FrontendException($"proof is unfinished or uses unsupported axioms: {string.Join(", ", unsupported)}");
-        }
-        else if (!audit.Output.Contains($"'{Module}.complexity' does not depend on any axioms", StringComparison.Ordinal))
-            throw new FrontendException("could not confirm the theorem's transitive axiom audit");
         EnsureCurrent();
-        if (HashFile(ProofPath) != proofHash || HashFile(ManifestPath) != manifestHash)
-            throw new FrontendException("proof or generation snapshot changed during checking; run check again");
+        if (HashFile(ProofPath) != proofHash || HashFile(ManifestPath) != manifestHash ||
+            (claimHash is not null && HashFile(ClaimPath) != claimHash))
+            throw new FrontendException("claim, proof, or generation snapshot changed during checking; run check again");
+        if (leanClaim is not null)
+        {
+            var termination = leanClaim.Workload == "Distribution"
+                ? "all valid distribution samples have a modeled execution"
+                : "bounds apply to completed modeled executions; termination is not established";
+            Console.WriteLine($"VERIFIED: {leanClaim.Predicate} for the declared sizes, inputs, and growth; " +
+                $"{termination}; no admissions or custom axioms.");
+            return;
+        }
         var recursiveCalls = generated.Contains(".linked functions ", StringComparison.Ordinal);
         Console.WriteLine(guardedCalls
             ? "VERIFIED: successful modeled executions have the claimed complexity; termination and freedom from recursive calls are not established; no admissions or custom axioms."
@@ -178,7 +230,7 @@ internal sealed class Workspace(string root, string name)
                 : "VERIFIED: the generated program has the claimed complexity; no admissions or custom axioms.");
     }
 
-    private void EnsureCurrent()
+    private Manifest EnsureCurrent()
     {
         if (!File.Exists(ManifestPath))
             throw new FrontendException($"no generation snapshot for {name}; run generate first");
@@ -194,5 +246,6 @@ internal sealed class Workspace(string root, string name)
             HashFile(Path.GetFullPath(manifest.Source, root)) != manifest.SourceHash ||
             !AllocationHeaderMatches(manifest.AllocationHeaderHash))
             throw new FrontendException("generation snapshot is stale or modified; run generate again (your proof will be preserved)");
+        return manifest;
     }
 }

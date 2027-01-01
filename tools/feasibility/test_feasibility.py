@@ -57,7 +57,12 @@ for (const test of cases) {
     const wide = test.signed64 || test.binary64;
     const view = () => new array(exports.memory.buffer, 16, test.input.length);
     view().set(wide ? test.input.map(BigInt) : test.input);
-    exports[test.entry](16, BigInt(test.input.length));
+    const args = (test.args ?? []).map(value => typeof value === "string" ? BigInt(value) : value);
+    const returned = exports[test.entry](16, BigInt(test.input.length), ...args);
+    if (Object.hasOwn(test, "returned") &&
+        (typeof returned === "bigint" ? String(returned) : returned) !== test.returned) {
+        throw new Error(JSON.stringify({test, returned: String(returned)}));
+    }
     const actual = wide ? Array.from(view(), String) : Array.from(view());
     if (JSON.stringify(actual) !== JSON.stringify(test.output)) {
         throw new Error(JSON.stringify({test, actual}));

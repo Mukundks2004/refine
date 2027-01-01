@@ -1,5 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Refine.SourceTranslator;
 
@@ -110,31 +111,25 @@ internal sealed class SourceTree
             .Where(n => Text(n, "kind") == "ParmVarDecl").ToArray();
         var size = parameters.SingleOrDefault(p => Text(p, "name") == input.SizeParameter);
         var array = parameters.SingleOrDefault(p => Text(p, "name") == input.Arrays.Single().Key);
-        if (!Text(entry["type"] as JsonObject, "qualType").StartsWith("void (", StringComparison.Ordinal)
-            || parameters.Length != 2 || size is null || array is null)
-            Fail(entry, "initial entry must return void and have exactly the named size and array parameters");
+        var scalarParameters = input.ScalarParameters.Select(name =>
+            parameters.SingleOrDefault(p => Text(p, "name") == name)).ToArray();
+        if (parameters.Length != 2 + scalarParameters.Length || size is null || array is null ||
+            scalarParameters.Any(p => p is null) || entry["variadic"]?.GetValue<bool>() == true)
+            Fail(entry, "entry parameters must match the named size, array and scalar_parameters");
         if (size["type"]?["isIndexTypedef"]?.GetValue<bool>() != true)
             Fail(size, "size parameter must have refine_index type (or a typedef alias)");
-        var elementType = input.Arrays.Single().Value.ElementType;
-        if (elementType == "u32")
-        {
-            if (CanonicalType(array) != "unsigned int *")
-                Fail(array, "read_write u32 array parameter must have type unsigned int *");
-        }
-        else
-        {
-            var qualified = Text(array["type"] as JsonObject, "qualType").Trim();
-            if (!qualified.EndsWith('*'))
-                Fail(array, "array parameter must be a pointer to the configured element type");
-            var pointee = qualified[..^1].Trim();
-            var alias = declarations.Values.FirstOrDefault(d => Text(d, "kind") == "TypedefDecl" &&
-                Text(d, "scopeId") == Text(ast, "id") && Text(d, "name") == pointee);
-            var matches = elementType == "refine_index"
-                ? pointee == "refine_index" || alias is not null && IsIndexType(alias["type"] as JsonObject)
-                : pointee == elementType || alias is not null && CanonicalType(alias) == elementType;
-            if (!matches)
-                Fail(array, $"array parameter must point to '{elementType}'");
-        }
+        foreach (var parameter in scalarParameters.OfType<JsonObject>())
+            if (!LeanEmitter.IsIntegralScalar(CanonicalType(parameter)))
+                Fail(parameter, "scalar entry parameters must have supported integral types");
+        var signature = Text(entry["type"] as JsonObject, "qualType");
+        var parameterStart = signature.IndexOf('(');
+        if (parameterStart < 0 || signature.AsSpan(parameterStart + 1).TrimStart().StartsWith("*"))
+            Fail(entry, "entry must return void or a supported integral type");
+        var returnSpelling = signature[..parameterStart].Trim();
+        var returnType = ResolveEntryType(returnSpelling);
+        if (returnType != "void" && !LeanEmitter.IsIntegralScalar(returnType))
+            Fail(entry, "entry must return void or a supported integral type");
+        ValidateInputArray(array, input.Arrays.Single().Value);
         var descriptions = new JsonArray();
         foreach (var declaration in declarations.Values)
         {
@@ -148,7 +143,7 @@ internal sealed class SourceTree
                 ["span"] = declaration["span"]?.DeepClone(),
             });
         }
-        return new JsonObject
+        var report = new JsonObject
         {
             ["formatVersion"] = 1,
             ["stage"] = "typed-source-only",
@@ -158,11 +153,56 @@ internal sealed class SourceTree
             ["entryId"] = Text(entry, "id"),
             ["sizeParameterId"] = Text(size, "id"),
             ["arrayParameterId"] = Text(array, "id"),
+            ["scalarParameterIds"] = new JsonArray(scalarParameters.Select(p => JsonValue.Create(Text(p, "id"))).ToArray()),
+            ["entryReturnType"] = returnType == "void" ? "void" : returnSpelling,
             ["model"] = input.Model,
-            ["growthExponent"] = input.Complexity.Growth.Exponent,
             ["declarations"] = descriptions,
             ["ast"] = ast.DeepClone(),
         };
+        if (input.Complexity.Growth.Exponent is { } exponent)
+            report["growthExponent"] = exponent;
+        else
+            report["complexityKind"] = input.Complexity.Kind;
+        return report;
+    }
+
+    private JsonObject? EntryTypedef(string name) =>
+        declarations.Values.FirstOrDefault(d => Text(d, "kind") == "TypedefDecl" &&
+            Text(d, "scopeId") == Text(ast, "id") && Text(d, "name") == name);
+
+    private static bool HasConst(string spelling) => Regex.IsMatch(spelling, @"\bconst\b");
+
+    private static string WithoutConst(string spelling) =>
+        string.Join(" ", spelling.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(part => part != "const"));
+
+    private string ResolveEntryType(string spelling)
+    {
+        var name = WithoutConst(spelling);
+        return EntryTypedef(name) is { } alias ? WithoutConst(CanonicalType(alias)) : name;
+    }
+
+    private void ValidateInputArray(JsonObject array, ArrayDescription expected)
+    {
+        var pointer = Regex.Match(CanonicalType(array), @"\A(.+?)\s*\*\s*(?:(?:const|restrict)\s*)*\z");
+        if (!pointer.Success)
+            Fail(array, "array parameter must be a pointer to the configured element type");
+        var qualified = pointer.Groups[1].Value;
+        var pointee = WithoutConst(qualified);
+        var alias = EntryTypedef(pointee);
+        var isConst = HasConst(qualified) || alias is not null && HasConst(CanonicalType(alias));
+        if (isConst != (expected.Access == "read_only"))
+            Fail(array, "read_only arrays require const elements; read_write arrays require non-const elements");
+        var underlying = alias is null ? pointee : WithoutConst(CanonicalType(alias));
+        var matches = expected.ElementType switch
+        {
+            "u32" => underlying is "unsigned" or "unsigned int",
+            "refine_index" => pointee == "refine_index" ||
+                alias is not null && IsIndexType(alias["type"] as JsonObject),
+            _ => underlying == expected.ElementType,
+        };
+        if (!matches)
+            Fail(array, expected.ElementType == "u32" ? "u32 array parameter must have type unsigned int * (const for read_only)" :
+                $"array parameter must point to '{expected.ElementType}'");
     }
 
     private void RewriteIds(JsonNode? value)

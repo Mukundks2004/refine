@@ -7,7 +7,10 @@ complexity theorem.
 
 **First-version acceptance passed for the [supported C17 dialect](docs/CONVENTIONS.md).**
 Completed Lean proofs establish O(n^2) for generated bubble sort and O(n)
-for generated prefix sum, increment-all, and a fresh running maximum.
+for generated prefix sum, increment-all, running maximum, and
+[linear search](docs/GETTING-STARTED.md#try-a-function-that-returns-a-result).
+Linear search takes a read-only array and a separate key, and returns an
+`int` instead of modifying the input.
 A fresh endpoint-spread example has a constant-cost proof and tests marked
 values and indices beyond 64 bits in Lean. The `generate`/`check` commands
 manage readable generated files and a protected, user-owned proof.
@@ -27,6 +30,8 @@ rejects admissions and stale inputs. The separate reference solution is
 not imported into an exercise.
 See **[Your first complexity proof](docs/GETTING-STARTED.md)** for the
 generated DSL, exact workflow, and current language boundaries.
+Use a [custom Lean claim](docs/GETTING-STARTED.md#use-a-custom-complexity-claim)
+for tight bounds, user-defined growth rates, or more than one size measure.
 
 The preserved feasibility experiment has completed proofs of bubble sort's
 O(n^2) and prefix sum's O(n) execution costs. Its DSL programs are manually

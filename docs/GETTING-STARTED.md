@@ -65,6 +65,92 @@ with a warning; it is not a substitute for this check.
 The completed reference solution remains separately in
 `Refine\Proofs\BubbleSort.lean`; you do not need to look at it to try.
 
+### Try a function that returns a result
+
+```powershell
+.\refine.ps1 generate examples\c\linear_search.refine.json --name LinearSearch
+.\refine.ps1 check LinearSearch
+```
+
+`int linear_search(const unsigned *values, refine_index n, unsigned key)`
+returns `1` on the first hit and `0` on a miss. It does not modify the
+array. The metadata names `key` in `scalar_parameters`; the generated Lean
+runner accepts it separately. In the generated namespace,
+`(executeInput 128 [7, 9] 9).bind returnValue` evaluates to `some 1`.
+The completed proof bounds the execution cost for all keys and inputs,
+not just the example; early returns require the general `Flow` loop rule.
+
+### Use a custom complexity claim
+
+To request a tight worst-case bound, set this in the metadata and run
+`generate`:
+
+```json
+"complexity": { "kind": "worst_case_tight", "growth": { "kind": "lean" } }
+```
+
+`Claim.lean` and `Proof.lean` are yours; regeneration preserves both. In
+`Claim.lean`, replace the placeholder with a definition of `claim`. This
+example requests `Θ(1 + log₂ n)` for a family of initialized arrays:
+
+```lean
+open Refine.HighLevel
+
+def claim : Claims.Claim Claims.Input where
+  Size := Nat
+  scale := id
+  valid := fun n input => input.length = n ∧
+    ∃ values : List (BitVec 32), values.length = n ∧ input.state = initialState values
+  cofinal threshold := by
+    let values := List.replicate threshold (0 : BitVec 32)
+    exact ⟨threshold, ⟨threshold, initialState values⟩, Nat.le_refl _, rfl, values, by simp [values], rfl⟩
+  growth := fun n => 1 + Nat.log2 n
+```
+
+This example assumes a list-based `initialState` without extra arguments.
+Adapt `valid` to the source's actual contract (e.g. sorted inputs,
+initialized buffers, and allowed keys). `Size` can be a tuple. For a
+graph parameterized by vertices and edges, use a pair, relate both
+components to the input, and choose `scale` to say which size region the
+eventual bound covers. `cofinal` requires valid inputs at arbitrarily
+large scales. It does not prove that the domain models your C correctly.
+`growth` is any natural-valued Lean function. For example, opt into Mathlib
+and use a ceiling for a real-valued growth rate:
+
+```lean
+import Mathlib.Analysis.SpecialFunctions.Pow.Real
+import Mathlib.Algebra.Order.Archimedean.Real.Basic
+
+noncomputable def strassenGrowth (n : Nat) : Nat :=
+  Nat.ceil ((n : ℝ) ^ (Real.log 7 / Real.log 2))
+```
+
+Use `noncomputable def claim` when referring to a noncomputable growth
+function. Choosing `growth` does not translate, solve, or weaken the bound.
+Edit `Claim.lean` and rerun `check` without regenerating `program`.
+
+`worst_case_upper` bounds the cost of every completed execution from a
+valid input above the threshold. `worst_case_tight` additionally needs
+an actual completed execution witnessing the lower bound for every
+sufficiently large realizable size tuple. It cannot use a lower bound
+on a conservative budget instead. `amortized_upper`/`amortized_tight`
+bound mean cost per invocation in a nonempty sequence of the entry,
+threading each invocation's final state to the next. `expected_upper`/
+`expected_tight` take a nonempty finite weighted distribution of inputs
+with positive integer weights, require a modeled execution for every
+sample of each valid distribution, and bound the weighted mean. For
+an expected bound under a specific input distribution, make `valid`
+select that distribution, not an unrestricted family. These are finite
+input distributions, not implicit randomized C semantics.
+
+The generated `Proof.lean` names the chosen predicate, the unit cost
+model, the generated program, and `claim`. `check` checks that exact
+theorem, including its transitive assumptions, rather than trusting
+its name. A proof for another domain or an upper bound alone does not
+pass a tight check. If you migrate a previous power-based workspace,
+update your preserved `Proof.lean` to import `Claim.lean` and use the
+new theorem type printed in a fresh workspace.
+
 ### Reusable proof rules
 
 - For a `Cmd` program such as bubble sort, use `complexity_of_budget`

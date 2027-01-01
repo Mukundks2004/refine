@@ -28,9 +28,23 @@ internal sealed partial class LeanEmitter
 
     private ScalarType ScalarTypeName(string name, JsonObject node)
     {
-        name = string.Join(" ", name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
+        name = UnqualifiedScalarName(name);
+        if (name == "double" && memoryMode)
+            return DoubleType;
+        if (IntegralScalarType(name) is { } type)
+            return type;
+        Fail(node, $"unsupported scalar type '{name}'");
+        return default;
+    }
+
+    internal static bool IsIntegralScalar(string name) => IntegralScalarType(UnqualifiedScalarName(name)) is not null;
+
+    private static string UnqualifiedScalarName(string name) =>
+        string.Join(" ", name.Split(' ', StringSplitOptions.RemoveEmptyEntries)
             .Where(part => part != "const"));
-        return name switch
+
+    private static ScalarType? IntegralScalarType(string name) =>
+        name switch
         {
             "_Bool" => new(1, false),
             "char" or "signed char" => new(8, true),
@@ -42,16 +56,8 @@ internal sealed partial class LeanEmitter
             "unsigned" or "unsigned int" or "unsigned long" or "unsigned long int" or "__size_t" => WordType,
             "long long" or "long long int" or "signed long long" or "signed long long int" => new(64, true),
             "unsigned long long" or "unsigned long long int" => new(64, false),
-            "double" when memoryMode => DoubleType,
-            _ => UnsupportedType(),
+            _ => null,
         };
-
-        ScalarType UnsupportedType()
-        {
-            Fail(node, $"unsupported scalar type '{name}'");
-            return default;
-        }
-    }
 
     private static string BoolText(bool value) => value ? "true" : "false";
 

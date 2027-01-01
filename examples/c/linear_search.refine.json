@@ -3,11 +3,12 @@
   "source": "linear_search.c",
   "entry": "linear_search",
   "size_parameter": "n",
+  "scalar_parameters": ["key"],
   "arrays": {
     "values": {
       "length_parameter": "n",
       "element_type": "u32",
-      "access": "read_write"
+      "access": "read_only"
     }
   },
   "model": "unit",
