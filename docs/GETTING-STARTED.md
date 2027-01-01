@@ -135,10 +135,33 @@ frontend without restore or dependency rebuilds. `--zig PATH` overrides
 `REFINE_ZIG` and PATH for generation. The original JSON inspection and
 `--emit-lean` stdout interfaces remain available through the same launcher.
 
+### Reproduce the fresh acceptance examples
+
+```powershell
+$env:PYTHONPATH = (Resolve-Path .\tools\source).Path
+python -B -m unittest -v `
+  test_workflow.WorkflowTests.test_acceptance_running_maximum `
+  test_workflow.WorkflowTests.test_acceptance_marked_spread
+```
+
+The running maximum uses an `unsigned` input array and marks the length
+and loop index. Its proof uses the shared range budget and a linear
+inequality. The endpoint-spread example declares the array element type as
+`refine_index` in metadata and uses the same typedef for its array
+elements, struct field, and helper arguments and return. Its proof uses
+the certified constant-cost summary. Both tests generate their workspaces,
+fill in only `Proof.lean`, audit the claim, and compare the generated
+runner with compiled C on corresponding inputs. The spread test also
+checks Lean-only cases with signed values and a sparse array index outside
+the 64-bit C range.
+
+### What acceptance does not establish
+
 This is not the full C17 language. The supported dialect includes mutable
 loops and array indices, structs, internal calls, recursion, binary64,
 and project-provided `malloc` and `free`. General-flow complexity proofs
-bound terminating runs, but do not prove termination. See
-`CONVENTIONS.md` for precise current boundaries and the well-behaved-C
-assumption; the workflow does not prove memory safety or functional
-correctness.
+bound terminating runs, but do not prove termination, memory safety,
+functional correctness, or a native runtime bound. Compiled C comparisons
+test the translation; they do not formally prove it equivalent to C.
+See [the supported dialect and input assumptions](CONVENTIONS.md) for
+the precise boundaries.

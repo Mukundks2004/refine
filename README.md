@@ -1,17 +1,16 @@
 # Refine
 
-Refine is being rebuilt to translate well-behaved C17 algorithms into a
+Refine translates well-behaved C17 algorithms into a
 proof-friendly Lean DSL for running-time analysis under a RAM cost model.
 The user supplies a proposed complexity bound and completes one Lean
 complexity theorem.
 
-**Current status: Step 13 complete.** The typed C
-frontend generates Lean DSL programs for the three acceptance algorithms.
-Completed Lean proofs establish O(n^2) for the generated bubble sort and
-O(n) for generated prefix sum and increment-all, for arbitrary input sizes.
-The `generate`/`check` commands manage readable generated files and a
-protected, user-owned proof. Step 14 covers final integration and acceptance
-for the supported C dialect.
+**First-version acceptance passed for the [supported C17 dialect](docs/CONVENTIONS.md).**
+Completed Lean proofs establish O(n^2) for generated bubble sort and O(n)
+for generated prefix sum, increment-all, and a fresh running maximum.
+A fresh endpoint-spread example has a constant-cost proof and tests marked
+values and indices beyond 64 bits in Lean. The `generate`/`check` commands
+manage readable generated files and a protected, user-owned proof.
 
 ## Try bubble sort yourself
 

@@ -9,11 +9,13 @@ import tempfile
 import unittest
 
 import test_frontend as frontend
+import test_translation as translation
 
 
 class WorkflowTests(unittest.TestCase):
     setUpClass = classmethod(frontend.FrontendTests.setUpClass.__func__)
     make_input = frontend.FrontendTests.make_input
+    compare_c = translation.TranslationTests.compare_c
 
     def setUp(self):
         parent = frontend.ROOT / "Refine" / "Workspace"
@@ -52,6 +54,118 @@ class WorkflowTests(unittest.TestCase):
             "void sample(unsigned *values, refine_index n) {\n"
             "for (refine_index i=0; i<n; ++i) values[i]++;\n}",
         )
+
+    def verify_example(self, proof, observation, guards):
+        self.proof.write_text(f"""import {self.module}.Generated
+namespace {self.module}
+open Refine.HighLevel
+{proof}
+end {self.module}
+""", encoding="utf-8")
+        self.assertIn("VERIFIED:", self.cli("check", self.name))
+        checked = subprocess.run(
+            [shutil.which("lake"), "env", "lean", "-DrelaxedAutoImplicit=false", "--stdin"],
+            cwd=frontend.ROOT, input=f"import {self.module}.Generated\n"
+            f"open Refine.HighLevel {self.module}\n{observation}\n" + "\n".join(guards) + "\n",
+            capture_output=True, text=True, encoding="utf-8", timeout=120,
+        )
+        self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+
+    def test_acceptance_running_maximum(self):
+        self.require_lean()
+        if not shutil.which("node"):
+            self.skipTest("C comparison requires Node.js")
+        metadata, source = self.make_input(self.directory, """typedef long long refine_index;
+void sample(unsigned *values, refine_index n) {
+  unsigned peak = 0;
+  for (refine_index i = 0; i < n; ++i) {
+    if (values[i] > peak) peak = values[i];
+    values[i] = peak;
+  }
+}
+""")
+        self.generate(metadata)
+        fixtures = [
+            ([], []), ([4294967295], [4294967295]),
+            ([0, 3, 1, 3, 4, 0], [0, 3, 3, 3, 4, 4]),
+            ([4294967294, 0, 4294967295, 1], [4294967294, 4294967294, 4294967295, 4294967295]),
+        ]
+        self.verify_example("""theorem complexity : HasComplexity unitCost program growth := by
+  apply complexity_of_budget unitCost program growth 100 1
+  intro n hn
+  simp [program, growth, refine_cost, Nat.mul_add]
+  omega""", """
+def observe (input : List (BitVec 32)) : List Nat :=
+  let s := (executeInput input).1
+  (List.range input.length).map (fun i => (s.mem i).toNat)
+""", (f"#guard observe {values} == {expected}" for values, expected in fixtures))
+        self.compare_c([{"entry": "sample", "input": values, "output": expected}
+                        for values, expected in fixtures], [source], self.directory)
+
+    def test_acceptance_marked_spread(self):
+        self.require_lean()
+        if not shutil.which("node"):
+            self.skipTest("C comparison requires Node.js")
+        metadata, source = self.make_input(self.directory, """typedef long long refine_index;
+struct Pair { refine_index delta; };
+static refine_index spread(refine_index larger, refine_index smaller) {
+  return larger - smaller;
+}
+void sample(refine_index *values, refine_index n) {
+  if (n < 2) return;
+  struct Pair pair;
+  refine_index slots[2];
+  refine_index last = n - 1;
+  slots[0] = values[0];
+  slots[1] = values[last];
+  refine_index i = 0;
+  if (slots[1] > slots[0]) ++i;
+  pair.delta = spread(slots[i], slots[1-i]);
+  values[i == 0 ? 0 : last] = pair.delta;
+}
+""", arrays={"values": {"length_parameter": "n", "element_type": "refine_index",
+                         "access": "read_write"}},
+            complexity={"kind": "worst_case_upper", "growth": {"kind": "power", "exponent": 0}})
+        self.generate(metadata)
+        concrete = [
+            ([], []), ([-5], [-5]), ([-8, 11, -3], [-8, 11, 5]),
+            ([11, -9], [20, -9]), ([-4, -4], [0, -4]),
+            ([-(2 ** 62), 2 ** 62 - 1], [-(2 ** 62), 2 ** 63 - 1]),
+        ]
+        abstract = [
+            ([-(2 ** 82), 7, -(2 ** 79)], [-(2 ** 82), 7, 2 ** 82 - 2 ** 79]),
+            ([2 ** 81 + 3, 1 - 2 ** 83], [2 ** 81 + 2 ** 83 + 2, 1 - 2 ** 83]),
+        ]
+        guards = [f"#guard observe {values} == some (List.map MemoryValue.index {expected})"
+                  for values, expected in concrete + abstract]
+        guards.append("#guard observeSparse == some [.index (-8), .index (2 ^ 80 + 8), .index 37]")
+        self.verify_example("""private def bound : Nat := (Flow.staticBudget unitCost 0 [] program).getD 0
+theorem complexity : Flow.HasComplexity unitCost program growth := by
+  apply Flow.complexity_of_staticBudget (fun _ => bound) bound 0
+  · intro n; rfl
+  · intro n hn; simp [growth]""", """
+def observe (input : List Int) : Option (List MemoryValue) :=
+  let heap : Memory := { cells := fun a =>
+    if a.allocation = 0 && a.offset ≥ 0 && a.offset % 8 = 0 then
+      (input[(a.offset / 8).toNat]?).elim .uninitialized .index
+    else .uninitialized }
+  (executeInput 512 input.length heap).map fun r =>
+    (List.range input.length).map fun i => r.state.readMemory (Address.input 0 (8 * (i : Int)))
+
+def observeSparse : Option (List MemoryValue) :=
+  let n : Nat := 2 ^ 80 + 2
+  let first := Address.input 0 0
+  let last := Address.input 0 (8 * ((n : Int) - 1))
+  let wrapped := Address.input 0 8
+  let heap : Memory := {}
+  let heap := heap.write first (.index (-8))
+  let heap := heap.write last (.index (2 ^ 80))
+  let heap := heap.write wrapped (.index 37)
+  (executeInput 512 n heap).map fun r => [first, last, wrapped].map r.state.readMemory
+""", guards)
+        self.compare_c([{"entry": "sample", "signed64": True, "input": list(map(str, values)),
+                         "output": list(map(str, expected))}
+                        for values, expected in concrete], [source], self.directory)
 
     def test_completed_three_example_workflows(self):
         self.require_lean()

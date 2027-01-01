@@ -128,8 +128,9 @@ certified static summaries, and reusable loop, call, and memory rules.
 Gate C passes for the three elementary C examples. Mathlib's `IsBigO` is
 available through an opt-in bridge.
 
-Step 14 remains outstanding: final cross-stage verification, fresh
-examples, and acceptance of the supported dialect.
+**Step 14 is complete for the documented dialect.** Both fresh programs
+pass source-to-proof acceptance, including concrete C comparisons and
+Lean-only checks beyond the target's integer and address widths.
 
 ### Decision: clean rewrite, not a salvage project
 
@@ -259,7 +260,7 @@ fixed-price promise.
 | 11 | `double` execution semantics and conversions (complete for supported dialect) | Hard-very hard | Medium-large | 600-2,000 | 6, 8 |
 | 12 | Project-provided `malloc`, `free`, and allocation rules (complete for supported dialect) | Hard | Small-medium | 450-1,100 | 8, 9 |
 | 13 | General proof ergonomics and reusable bound rules (complete) | Hard | Medium-large | 600-1,600 | 7-12 |
-| 14 | Integrated regressions, fresh-example evaluation, and documentation | Medium-hard | Medium-large | 800-1,800 | 13; tests also accompany every earlier step |
+| 14 | Integrated regressions, fresh-example evaluation, and documentation (complete) | Medium-hard | Medium-large | 800-1,800 | 13; tests also accompany every earlier step |
 
 ### Summary
 
@@ -734,7 +735,7 @@ increment-all all passed `refine check`, including transitive axiom
 audits. Checks also passed for the shorter mutable countdown, binary64,
 and allocation proofs, and the core's 254 reference comparisons.
 
-### Step 14: integration and first-version acceptance
+### Step 14: integration and first-version acceptance (complete)
 
 Keep separate tests for source parsing/lowering, DSL execution, cost
 accounting, generated Lean checks, and completed complexity proofs.
@@ -761,6 +762,32 @@ Bubble sort's generated complexity proof must actually be completed;
 runtime comparisons cover all promised major C features. Occasional
 prototype bugs are acceptable, unsupported behavior must not be hidden,
 and no formal C-to-DSL equivalence proof is required.
+
+**Fresh examples:** The running maximum uses an unsigned array and a
+marked length and loop counter; its proof uses the shared range budget
+to establish a linear bound. The endpoint spread uses a marked input
+array, local array elements and subscripts, a struct field, and marked
+helper arguments and result. A branch mutates the marked slot selector,
+and the proof uses the shared static budget to establish a constant bound.
+Both tests generate the program unchanged and use only ordinary metadata
+and the `refine_index` typedef. The
+[proof guide](docs/GETTING-STARTED.md#reproduce-the-fresh-acceptance-examples)
+gives the commands to reproduce their checks.
+
+**Verified:** Both new examples passed `refine check` and matched compiled
+C on all ten corresponding inputs. Three additional Lean-only spread
+cases checked values outside signed 64 bits and a sparse input of length
+`2^80 + 2`; the write at the true high index left the low-address sentinel
+unchanged. The existing user-owned BubbleSort proof passed unchanged.
+
+The acceptance regression covers generated-artifact identity, separate
+modeled cost checks, 381 elementary C/Lean executions, and concrete
+comparisons for general control flow, typed memory and aliases, internal
+calls, callbacks, recursion, binary64, and project allocation. The CLI
+also rejected admissions (including through helpers), custom axioms,
+a wrong theorem type, and stale inputs or generated files. This accepts
+the documented dialect, not general C17; the formal proofs concern the
+modeled execution cost, not termination or C-to-Lean equivalence.
 
 ## 6. Work limits and stop conditions
 

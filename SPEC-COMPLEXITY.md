@@ -281,7 +281,7 @@ remove support for C structs, pointers, functions, or recursion.
 1. Implement the paper's algorithm in C using supported operations, identify
    its entry point, and select a pre-existing model.
 2. Identify the size of the input and mark unbounded lengths and indices as
-   required by the eventually selected input convention.
+   required by the input convention in `docs\CONVENTIONS.md`.
 3. Translate the program into a Lean representation using that model.
 4. Take the complexity bound supplied by the user and generate a single
    user-facing complexity theorem with one proof placeholder to fill in.
@@ -309,8 +309,8 @@ C implementation being analyzed. The
 theorem may refer to a generated representation of the algorithm; that
 representation is not a new RAM model. Supporting definitions needed by
 the theorem should be supplied so the user does not have to discover and
-invent missing declarations. This is a proposed deliverable, not yet an
-implemented or demonstrated workflow.
+invent missing declarations. Section 5 records the verified implementation
+scope of this workflow.
 
 Running representative inputs and inspecting their modeled costs is optional
 and may help with debugging. The system must distinguish any such measurements from general proofs:
@@ -470,6 +470,12 @@ not make a fixed-width C length unbounded.
   memory facts. An optional import connects the natural-cost bounds
   to Mathlib's `IsBigO`. The three freshly generated elementary proofs
   pass the workflow's transitive axiom audit.
+- Step 14 passes first-version acceptance for the documented dialect.
+  Fresh running-maximum and endpoint-spread programs pass generation,
+  C/Lean comparisons, and the audited proof workflow. Separate Lean-only
+  runs verify that marked values and array indices survive beyond the
+  concrete C widths. This is practical validation, not a formal proof
+  of translation equivalence.
 - The verified workflow now extends beyond the original bounded-loop
   milestone, but does not yet cover the full language described in
   Sections 1 and 3.
