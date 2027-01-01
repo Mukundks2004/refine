@@ -891,6 +891,414 @@ def initial : State := { mem := fun _ => 5, locals := fun _ => 0 }
             )
             self.assertIn("recursive calls", self.emit(metadata, expected=1))
 
+    def test_nonrecursive_wrapper_is_not_an_indirect_target(self):
+        lake, node = shutil.which("lake"), shutil.which("node")
+        if not (lake and node):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int first(int x) { return x + 1; }
+int invoke(int (*f)(int), int x) { return f(x); }
+int relay(int (*f)(int), int x) { return invoke(f, x); }
+int relay_struct(struct Ops ops, int x) {
+  int (*target)(int) = ops.f;
+  return relay(target, x);
+}
+int wrapper(int x) {
+  struct Ops ops = { first };
+  struct Ops *alias = &ops;
+  return relay_struct(ops, x) + (*alias->f)(x);
+}
+void sample(unsigned *values, refine_index n) {
+  int (*unused)(int) = wrapper;
+  values[0] = (unsigned)wrapper((int)n);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-call-wrapper-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#eval ((Flow.execute unitCost 1 [] 1024 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some 4
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(checked.stdout.splitlines(), ["true"])
+            self.compare_c([{"entry": "sample", "input": [0], "output": [4], "cost": 0}],
+                           [source], directory)
+
+    def test_callback_analysis_includes_all_callers(self):
+        lake, node = shutil.which("lake"), shutil.which("node")
+        if not (lake and node):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+int first(int x) { return x + 1; }
+int second(int x) { return x + 2; }
+int invoke(int (*f)(int), int x) { return f(x); }
+int wrapper(int x) { return invoke(first, x); }
+int other(int x) { return invoke(x > 0 ? second : first, x); }
+void sample(unsigned *values, refine_index n) {
+  int (*unused)(int) = wrapper;
+  values[0] = (unsigned)wrapper((int)n - 1);
+  values[1] = (unsigned)other((int)n);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-call-targets-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#eval ((Flow.execute unitCost 2 [] 1024 program initial).map
+  (fun r => [(r.state.mem 0).toNat, (r.state.mem 1).toNat])) == some [2, 4]
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(checked.stdout.splitlines(), ["true"])
+            self.compare_c([{"entry": "sample", "input": [0, 0], "output": [2, 4], "cost": 0}],
+                           [source], directory)
+
+    def test_returned_callback_does_not_create_false_cycle(self):
+        lake, node = shutil.which("lake"), shutil.which("node")
+        if not (lake and node):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+int first(int x) { return x + 1; }
+int (*get(void))(int) { return first; }
+int wrapper(int x) { return get()(x); }
+void sample(unsigned *values, refine_index n) {
+  int (*unused)(int) = wrapper;
+  values[0] = (unsigned)wrapper((int)n);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-returned-callback-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#eval ((Flow.execute unitCost 1 [] 1024 program initial).map
+  (fun r => (r.state.mem 0).toNat)) == some 2
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(checked.stdout.splitlines(), ["true"])
+            self.compare_c([{"entry": "sample", "input": [0], "output": [2], "cost": 0}],
+                           [source], directory)
+
+    def test_assigned_callback_targets_are_all_considered(self):
+        lake, node = shutil.which("lake"), shutil.which("node")
+        if not (lake and node):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int first(int x) { return x + 1; }
+int second(int x) { return x + 2; }
+int call_ops(struct Ops ops, int x) {
+  struct Ops backup = { first };
+  if (x > 2) ops = backup;
+  return ops.f(x);
+}
+int wrapper(int x) {
+  struct Ops ops;
+  struct Ops *writer = &ops;
+  struct Ops replacement = { second };
+  int (*target)(int);
+  ops.f = first;
+  target = first;
+  if (x > 1) { writer->f = second; target = second; }
+  if (x > 1) ops = replacement;
+  return call_ops(ops, x) + target(x);
+}
+void sample(unsigned *values, refine_index n) {
+  int (*unused)(int) = wrapper;
+  values[0] = (unsigned)wrapper((int)n - 2);
+  values[1] = (unsigned)wrapper((int)n - 1);
+  values[2] = (unsigned)wrapper((int)n);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-assigned-callback-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(self.emit(metadata) + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
+#eval ((Flow.execute unitCost 3 [] 1024 program initial).map
+  (fun r => [(r.state.mem 0).toNat, (r.state.mem 1).toNat,
+    (r.state.mem 2).toNat])) == some [4, 8, 9]
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(checked.stdout.splitlines(), ["true"])
+            self.compare_c([{"entry": "sample", "input": [0, 0, 0], "output": [4, 8, 9], "cost": 0}],
+                           [source], directory)
+
+    def test_indirect_recursion_is_still_rejected(self):
+        examples = [
+            """typedef long long refine_index;
+int recurse(int x);
+int (*get(void))(int) { return recurse; }
+int recurse(int x) { return x ? get()(x - 1) : 0; }
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+int recurse(int x);
+int invoke(int (*f)(int), int x) { return f(x); }
+int recurse(int x) { return x ? invoke(recurse, x - 1) : 0; }
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)invoke(recurse, (int)n);
+}
+""",
+            """typedef long long refine_index;
+int recurse(int x);
+int first(int x) { return x; }
+int invoke(int (*f)(int), int x) { f = recurse; return f(x); }
+int recurse(int x) { return x ? invoke(first, x - 1) : 0; }
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)invoke(first, (int)n);
+}
+""",
+            """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int recurse(int x);
+int first(int x) { return x; }
+int recurse(int x) {
+  struct Ops ops = { first };
+  ops.f = recurse;
+  return x ? ops.f(x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int recurse(int x);
+int recurse(int x) {
+  struct Ops ops;
+  ops.f = recurse;
+  return x ? ops.f(x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+int recurse(int x);
+int recurse(int x) {
+  int (*target)(int);
+  target = recurse;
+  return x ? target(x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int recurse(int x);
+int first(int x) { return x; }
+int recurse(int x) {
+  struct Ops ops = { first };
+  struct Ops other = { recurse };
+  ops = other;
+  return x ? ops.f(x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int recurse(int x);
+int first(int x) { return x; }
+int invoke(struct Ops ops, int x) {
+  struct Ops other = { recurse };
+  ops = other;
+  return ops.f(x);
+}
+int recurse(int x) {
+  struct Ops ops = { first };
+  return x ? invoke(ops, x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int recurse(int x);
+int first(int x) { return x; }
+int invoke(struct Ops ops, int x) { ops.f = recurse; return ops.f(x); }
+int recurse(int x) {
+  struct Ops ops = { first };
+  return x ? invoke(ops, x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int recurse(int x);
+int first(int x) { return x; }
+int recurse(int x) {
+  struct Ops ops = { first };
+  struct Ops *alias = &ops;
+  alias->f = recurse;
+  return x ? alias->f(x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int recurse(int x);
+int first(int x) { return x; }
+int recurse(int x) {
+  struct Ops ops = { first };
+  struct Ops *reader = &ops;
+  struct Ops *writer = &ops;
+  writer->f = recurse;
+  return x ? reader->f(x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int recurse(int x);
+int first(int x) { return x; }
+void change(struct Ops *p) { p->f = recurse; }
+int recurse(int x) {
+  struct Ops ops = { first };
+  struct Ops *reader = &ops;
+  change(&ops);
+  return x ? reader->f(x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+struct Ops { int (*f)(int); };
+int recurse(int x);
+int first(int x) { return x; }
+int recurse(int x) {
+  struct Ops ops = { first };
+  struct Ops other = { first };
+  struct Ops *writer = &other;
+  writer = &ops;
+  writer->f = recurse;
+  return x ? ops.f(x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+int recurse(int x);
+int invoke(int (*f)(int), int x) { return f(x); }
+int recurse(int x) {
+  int (*target)(int) = recurse;
+  return x ? invoke(target, x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+int recurse(int x);
+int first(int x) { return x; }
+int invoke(int (*f)(int), int x) { return f(x); }
+int recurse(int x) {
+  int (*target)(int) = first;
+  target = recurse;
+  return x ? invoke(target, x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+            """typedef long long refine_index;
+int recurse(int x);
+int first(int x) { return x; }
+int invoke(int (*f)(int), int x) { return f(x); }
+int recurse(int x) {
+  int (*target)(int) = first;
+  *(&target) = recurse;
+  return x ? invoke(target, x - 1) : 0;
+}
+void sample(unsigned *values, refine_index n) {
+  values[0] = (unsigned)recurse((int)n);
+}
+""",
+        ]
+        with tempfile.TemporaryDirectory(prefix="refine-indirect-recursion-") as directory:
+            for source in examples:
+                with self.subTest(source=source):
+                    metadata, _ = self.make_input(directory, source)
+                    self.assertIn("recursive calls", self.emit(metadata, expected=1))
+
+    def test_input_function_pointer_keeps_unreferenced_internal_target(self):
+        lake = shutil.which("lake")
+        if not lake:
+            self.skipTest("Execution integration requires Lake")
+        source_text = """typedef long long refine_index;
+struct Ops { int (*f)(int); int result; };
+int plus(int x) { return x + 1; }
+void sample(struct Ops *values, refine_index n) {
+  values[0].result = values[0].f((int)n);
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-input-callback-") as directory:
+            metadata, _ = self.make_input(
+                directory, source_text,
+                arrays={"values": {"length_parameter": "n", "element_type": "struct Ops",
+                                   "access": "read_write"}},
+            )
+            generated = self.emit(metadata)
+            target = re.search(
+                r"\.pointerEqual \(\.read \(\.address \(Address\.local \d+ 0\)\)\) "
+                r"\(\.address \(Address\.local (\d+) 0\)\)", generated,
+            )
+            self.assertIsNotNone(target, generated)
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State :=
+  { mem := fun _ => 0, locals := fun _ => 0, inputIsWord := false,
+    heap := { cells := fun a =>
+      if a = Address.input 0 0 then .pointer (some (Address.local """ +
+                target.group(1) + """ 0)) else .uninitialized } }
+#eval ((Flow.execute unitCost 1 [] 1024 program initial).map
+  (fun r => (r.state.readMemory (Address.input 0 4)).scalar)) == some 2
+""", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(checked.stdout.splitlines(), ["true"])
+
     def test_implicit_and_explicit_return_charge_the_same(self):
         lake = shutil.which("lake")
         if not lake:
@@ -945,6 +1353,56 @@ def initial : State := { mem := fun _ => 0, locals := fun _ => 0 }
             )
             self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
 
+    def test_callback_ignores_incompatible_same_size_functions(self):
+        lake, node = shutil.which("lake"), shutil.which("node")
+        if not (lake and node):
+            self.skipTest("Execution integration requires Lake and Node.js")
+        source_text = """typedef long long refine_index;
+typedef signed int number;
+typedef int *IntPtr;
+int first(int x) { return x; }
+number increment(const number x) { return x + 1; }
+long different_return(int x) { return x; }
+int different_parameter(long x) { return (int)x; }
+int read_int(int *p) { return *p; }
+int read_const(int *const p) { return *p + 1; }
+int read_typedef(const IntPtr p) { return *p + 2; }
+int read_long(long *p) { return (int)*p; }
+int invoke(int (*f)(int), int x) { return f(x); }
+int invoke_pointer(int (*f)(int *), int *p) { return f(p); }
+void sample(unsigned *values, refine_index n) {
+  int (*selected)(int) = n > 1 ? increment : first;
+  int (*selected_pointer)(int *) = n > 2 ? read_typedef : n > 1 ? read_const : read_int;
+  int value = 7;
+  values[0] = (unsigned)(invoke(selected, (int)n) + invoke_pointer(selected_pointer, &value));
+}
+"""
+        with tempfile.TemporaryDirectory(prefix="refine-call-types-") as directory:
+            metadata, source = self.make_input(directory, source_text)
+            generated = self.emit(metadata)
+            cases = [{"entry": "sample", "input": [5] * n,
+                      "output": [n + (1 if n > 1 else 0) +
+                                 (2 if n > 2 else 1 if n > 1 else 0) + 7] + [5] * (n - 1),
+                      "cost": 0} for n in (1, 2, 4)]
+            script = Path(directory) / "Generated.lean"
+            script.write_text(generated + """
+open Refine.HighLevel Refine.Generated.F_sample
+def initial : State := { mem := fun _ => 5, locals := fun _ => 0 }
+""" + "\n".join(
+                "#eval ((Flow.execute unitCost " + str(len(case["input"])) +
+                " [] 1024 program initial).map (fun r => (List.range " +
+                str(len(case["input"])) +
+                ").map (fun i => (r.state.mem i).toNat))) == some " +
+                json.dumps(case["output"]) for case in cases
+            ) + "\n", encoding="utf-8")
+            checked = subprocess.run(
+                [lake, "env", "lean", str(script)], cwd=ROOT, capture_output=True,
+                text=True, encoding="utf-8", timeout=120,
+            )
+            self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+            self.assertEqual(checked.stdout.splitlines(), ["true"] * len(cases))
+            self.compare_c(cases, [source], directory)
+
     def test_unsafe_function_pointer_cases_are_rejected(self):
         examples = [
             ("""typedef long long refine_index;
@@ -991,13 +1449,6 @@ void sample(unsigned *values, refine_index n) {
   long long a = 1; refine_index *p = 0;
   p = identity(&a); values[0] = (unsigned)*p;
 }""", "pointer values cannot change marked-value annotations"),
-            ("""typedef long long refine_index;
-int first(int x) { return x; }
-long second(long x) { return x + 1; }
-int invoke(int (*f)(int), int x) { return f(x); }
-void sample(unsigned *values, refine_index n) {
-  values[0] = (unsigned)invoke(first, (int)n);
-}""", "potentially compatible targets"),
             ("""typedef long long refine_index;
 void use(refine_index n) { refine_index a[n]; a[0] = n; }
 void sample(unsigned *values, refine_index n) { use(n); }

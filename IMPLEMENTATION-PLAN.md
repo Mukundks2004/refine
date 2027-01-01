@@ -96,8 +96,24 @@ regeneration.
 indices in arrays/fields and across function parameters/returns are
 explicitly assigned to Steps 8 and 9, respectively; moving those
 requirements does not remove them.
-The current usable workflow remains a bounded-loop specialization, not the
-full marked-Int/general-loop C semantics.
+
+**Step 7 is complete for the supported control-flow slice.** General
+control flow, mutable loops, and their proof rules are implemented; the
+original bounded-loop workflow remains available.
+
+**Step 8 is complete for the supported memory slice.** Typed arrays,
+structs, pointers, aliases, and marked memory values are implemented, with
+the restrictions documented in `docs\CONVENTIONS.md`.
+
+**Step 9 is in progress.** Nonrecursive calls and marked function values
+work for a documented slice, but conservative callback analysis still
+rejects some valid nonrecursive programs. In particular, a callback
+assigned through a pointer passed to another function can trigger a false
+recursion error. Step 9 must not be marked complete until these limitations
+are resolved. Recursive calls remain Step 10 work.
+
+Steps 10-14 remain outstanding. The current workflow does not yet implement
+the full requested C semantics.
 
 ### Decision: clean rewrite, not a salvage project
 
@@ -220,9 +236,9 @@ fixed-price promise.
 | 4 | Translate the bounded-loop C examples automatically (complete) | Hard | Medium | 600-1,400 | 2, 3 |
 | 5 | One-command output, input descriptions, and safe proof-file generation (complete) | Medium | Small-medium | 250-600 | 4 |
 | 6 | Typed scalar expressions, marked locals and the existing size parameter (complete) | Hard | Medium-large | 900-2,000 | Gate A |
-| 7 | Mutable control flow: general loops, switch, break/continue, return | Very hard | Medium-large | 1,100-2,500 | 6 |
-| 8 | Arrays, structs, pointers, typed memory, and marked array elements/fields | Very hard | Medium-large | 1,400-3,200 | 6 |
-| 9 | Functions, call frames, function pointers, and marked parameters/returns | Hard | Medium-large | 800-1,800 | 7, 8 |
+| 7 | Mutable control flow: general loops, switch, break/continue, return (complete for supported slice) | Very hard | Medium-large | 1,100-2,500 | 6 |
+| 8 | Arrays, structs, pointers, typed memory, and marked array elements/fields (complete for supported slice) | Very hard | Medium-large | 1,400-3,200 | 6 |
+| 9 | Functions, call frames, function pointers, and marked parameters/returns (in progress) | Hard | Medium-large | 800-1,800 | 7, 8 |
 | 10 | Recursion semantics and compositional cost-proof support | Very hard | Medium-large | 900-2,400 | 9 |
 | 11 | `double` execution semantics and conversions | Hard-very hard | Medium-large | 600-2,000 | 6, 8 |
 | 12 | Project-provided `malloc` and allocation rules | Hard | Small-medium | 450-1,100 | 8, 9 |
@@ -260,11 +276,11 @@ The revised order retains all requirements:
 4. Step 9 carries marked values and their mathematical interpretation
    across function parameters and returns.
 
-Step 6 may be marked complete once its own checks pass, without pretending
-Steps 7-9 are complete. Full marked-index propagation is complete only after
-the Step 8 and Step 9 checks also pass. Effects involving dereferences,
-fields or calls are integrated and tested when those constructs exist, not
-silently treated as covered by scalar-only Step 6 tests.
+Step 6 is complete for its scalar scope; Steps 7 and 8 are complete for their
+supported slices, and Step 9 remains in progress. Full marked-index
+propagation is complete only after the remaining Step 9 requirements and
+the cross-stage checks pass. Effects involving dereferences, fields, or
+calls are not silently treated as covered by scalar-only Step 6 tests.
 
 ## 5. Detailed work and acceptance checks
 
@@ -280,9 +296,9 @@ binary64 target, and a separately documented marked-index abstraction.
 
 The `examples\c\*.refine.json` fixtures specify entry functions, the marked
 size parameter, array/size relationships, and supplied growth functions.
-The same document defines the future generated/program-proof file split
-and ownership rules. Step 2 now implements metadata parsing and AST
-inspection; generated Lean output remains pending.
+The same document defines the generated/program-proof file split and
+ownership rules. Metadata parsing, AST inspection, generated Lean output,
+and the proof workflow were delivered in subsequent steps.
 
 Bubble sort and prefix sum retain their existing C reference. Increment-all
 is the fresh elementary loop fixture. The focused acceptance test compiles
@@ -307,8 +323,8 @@ version-1 metadata validation, pinned compiler selection (`--zig`,
 `REFINE_ZIG`, or PATH), and a typed-source-only JSON report. It preserves
 Clang source structure and normalizes declaration/reference IDs, records
 lexical scopes, and adds UTF-8 byte spans. Actual typedef chains identify
-marked declarations and casts; full marked-expression propagation is
-scheduled across Steps 6-9.
+marked declarations and casts; broader marked-expression propagation is
+addressed across Steps 6-9.
 
 **Verified:** all three fixtures, aliased marked types, shadowed locals,
 casts, compound assignments, prefix/postfix increments, macro expansion
@@ -479,7 +495,7 @@ intentional differences from C unsigned promotion. A generated scalar
 program has a completed, admission-free complexity proof through the
 `generate`/`check` workflow. The original generated programs are unchanged,
 and the user's BubbleSort proof still passes `check`. Marked arrays/fields
-and marked parameters/returns remain required in Steps 8 and 9.
+and marked parameters/returns are covered separately in Steps 8 and 9.
 
 ### Step 7: general control flow (complete)
 
@@ -515,9 +531,9 @@ original bounded examples retain their short proofs. General-flow bounds
 concern successful executions and do not prove termination. Gate B1 passes
 for this supported slice. Mutable array indices and marked memory were
 delivered in Step 8; nonrecursive function frames and value-carrying returns
-were delivered in Step 9.
+are implemented for Step 9's supported slice, while Step 9 remains in progress.
 
-### Step 8: memory, arrays, structs, and pointers
+### Step 8: memory, arrays, structs, and pointers (complete for supported slice)
 
 Use unbounded abstract allocation identities/offsets or addresses, with
 typed values able to store fixed-width data, marked integers, and pointers.
@@ -562,7 +578,7 @@ arrays are limited to the entry function's unshadowed size parameter;
 other bounds are rejected rather than losing their effects. See
 `docs\CONVENTIONS.md` for the supported slice and its limitations.
 
-### Step 9: functions and function pointers
+### Step 9: functions and function pointers (in progress)
 
 Implement parameters, local scopes, stack frames, value/pointer/struct
 arguments as supported by the dialect, returns, and indirect calls through
@@ -584,15 +600,27 @@ function pointers through structs. Compare results and memory effects with
 C where the interpretations agree, preserve declaration identity across
 scopes, and complete a generated complexity proof involving a marked call.
 
-**Completed for the supported slice:** Nonrecursive internal direct and indirect calls, value,
+**In progress:** Nonrecursive internal direct and indirect calls, value,
 pointer and struct parameters/returns, marked values, callbacks, and call
 sequencing are implemented. The generated marked-call complexity proof
 reuses a separately proved callee bound. Focused C/Lean comparisons, Lean
-library checks, BubbleSort, and feasibility regressions pass. Two Lean
-subprocesses timed out during broader runs; their affected cases passed
-isolated retries. Recursive and external calls remain unsupported;
-indirect-call analysis conservatively rejects potential cycles and
-conflicting marked annotations. See `docs\CONVENTIONS.md`.
+library checks, BubbleSort, and feasibility regressions have passed. The
+callback check distinguishes common C integer types even when their machine
+sizes coincide; it also excludes never-addressed functions from dispatch when
+the input cannot supply function pointers. It narrows targets where callers,
+returns, and direct assignments can be tracked safely. However, conservative
+analysis can still reject valid nonrecursive programs when an address-taken
+function appears to form a cycle through unresolved value flows, such as a
+callback assigned through a pointer passed to another function, and some type
+signatures remain ambiguous. Recognized assignments include local and struct
+field writes, some struct copies, and direct writes through safely tracked
+aliases. Unknown or escaping pointer flows remain conservative. Focused
+callback, genuine-recursion, marked-value, and marked-call proof tests
+passed after these changes; two focused Lean tests timed out on earlier
+runs and passed on rerun. This is not a full-suite result.
+Resolve these Step 9 limitations before marking it complete.
+Recursive calls are Step 10 work; external calls remain unsupported. See
+`docs\CONVENTIONS.md`.
 
 ### Step 10: recursion
 

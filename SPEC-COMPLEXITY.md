@@ -450,7 +450,9 @@ not make a fixed-width C length unbounded.
   documented in `docs\CONVENTIONS.md`.
 - Step 9 supports nonrecursive internal direct and indirect calls, including
   marked arguments and returns, callbacks, and struct values, for the
-  documented slice. Recursive and external calls remain later work.
+  documented slice. It remains in progress: conservative indirect-target
+  analysis still rejects some valid nonrecursive programs. Recursive and
+  external calls remain unsupported.
 - The broader C requirements remain later work. The bounded lowering is not evidence
   that the full proposed language already works.
 

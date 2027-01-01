@@ -296,11 +296,18 @@ Generated identities may change when the source changes.
 Recursion, external calls, and variadic
 functions are rejected. Because possible indirect targets are determined
 conservatively from their signatures, a potential cycle or incompatible
-marked annotations among compatible targets is rejected even when a
-particular run would not select it. Indirect calls are also rejected if a
-potentially ABI-compatible target cannot be matched confidently. In programs
-with calls, pointer and callback initialization, assignment, arguments, and
-returns cannot change marked annotations in their types.
+marked annotations among compatible targets is rejected even when no
+execution selects the problematic target. When the input array has scalar
+elements, dispatch only includes functions whose addresses are taken in the
+source; for structured inputs it also includes possible supplied targets.
+Common distinct C integer types are distinguished even when their machine
+sizes match, but indirect calls are still rejected if a potentially
+compatible target cannot be matched confidently. Known callback targets
+from direct callers, returns, local initializers, and recognized assignments
+can narrow dispatch; unknown values and unsafe aliases fall back to
+conservative target selection. In programs with calls,
+pointer and callback initialization, assignment, arguments, and returns
+cannot change marked annotations in their types.
 
 Arguments are evaluated in the selected order, with logical and conditional
 short-circuiting and comma sequencing preserved. Parameter binding, return

@@ -130,7 +130,9 @@ transfers. Typed-memory lowering supports mutable array indices, named
 structs, pointers, aliases, and marked array elements and fields. Cross-type
 pointer casts and byte reinterpretation of marked values are rejected.
 Nonrecursive internal calls, callbacks, and marked arguments/returns are
-supported; recursive and external calls are not yet supported.
+supported for a restricted slice; conservative indirect-call analysis still
+rejects some valid nonrecursive programs. Recursive and external calls are
+not yet supported.
 Signed expressions
 are normalized as a whole before converting to the nonnegative DSL.
 Explicit operation events conservatively charge source work removed by

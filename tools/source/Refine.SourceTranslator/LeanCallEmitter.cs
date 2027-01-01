@@ -15,6 +15,15 @@ internal sealed partial class LeanEmitter
     private readonly Dictionary<string, string> functionBodies = new(StringComparer.Ordinal);
     private readonly HashSet<string> compilingFunctions = new(StringComparer.Ordinal);
     private readonly List<string> functionDefinitions = [];
+    private readonly HashSet<FunctionInfo> addressTakenFunctions = [];
+    private readonly Dictionary<string, JsonObject> knownValueLocals = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> knownStructAliases = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, List<JsonObject>> localAssignments = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Owner, string Field), List<JsonObject>> fieldAssignments = [];
+    private readonly Dictionary<string, HashSet<FunctionInfo>> knownParameterTargets = new(StringComparer.Ordinal);
+    private readonly Dictionary<(string Owner, string Field), HashSet<FunctionInfo>> knownStructParameterTargets = [];
+    private readonly Dictionary<FunctionInfo, HashSet<FunctionInfo>> knownFunctionResults = [];
+    private bool inputMayContainFunctionPointers;
     private FunctionInfo? currentFunction;
 
     private void RegisterFunctions(JsonObject ast)
@@ -78,10 +87,371 @@ internal sealed partial class LeanEmitter
         foreach (var declaration in declarations)
             if (definitions.TryGetValue(Root(declaration), out var info))
                 functionById.Add(Text(declaration, "id"), info);
+
+        var directReferences = Walk(ast).Where(node => Kind(node) == "CallExpr")
+            .Select(node => Kids(node).FirstOrDefault())
+            .Where(node => node is not null && Kind(node) == "ImplicitCastExpr" &&
+                Text(node, "castKind") == "FunctionToPointerDecay")
+            .Select(node => Bare(Kids(node!).Single()))
+            .Where(node => Kind(node) == "DeclRefExpr")
+            .Select(node => Text(node, "id")).ToHashSet(StringComparer.Ordinal);
+        foreach (var node in Walk(ast).Where(node => Kind(node) == "DeclRefExpr" &&
+            !directReferences.Contains(Text(node, "id"))))
+            if (functionById.TryGetValue(Reference(node), out var function))
+                addressTakenFunctions.Add(function);
+
+        // Structured input can supply function references not taken in the source.
+        var input = memoryObjects[arrayId].Type;
+        inputMayContainFunctionPointers = input.Kind != "pointer" ||
+            MemoryTypeName(input.Element, report).Kind != "scalar";
+        FindKnownParameterTargets(ast);
+    }
+
+    private static string DirectCallId(JsonObject target) =>
+        Reference(Kind(target) == "ImplicitCastExpr" &&
+            Text(target, "castKind") == "FunctionToPointerDecay" ? Kids(target).Single() : target);
+
+    private static JsonObject? ReadBaseReference(JsonObject node)
+    {
+        node = Bare(node);
+        while (Kind(node) == "MemberExpr" && node["isArrow"]?.GetValue<bool>() != true)
+            node = Bare(Kids(node).Single());
+        return Kind(node) == "DeclRefExpr" ? node : null;
+    }
+
+    private HashSet<FunctionInfo>? KnownFieldValues(string id, string fieldId, HashSet<string>? visiting)
+    {
+        if (knownStructParameterTargets.TryGetValue((id, fieldId), out var parameters))
+            return new(parameters);
+        if (!knownValueLocals.TryGetValue(id, out var ownerDeclaration))
+            return null;
+        var initializers = Kids(ownerDeclaration);
+        if (initializers.Length > 0 && Kind(initializers[0]) != "InitListExpr")
+            return null;
+        var type = MemoryTypeOf(ownerDeclaration);
+        if (type.Kind != "struct" || !memoryRecords.TryGetValue(type.Name, out var record))
+            return null;
+        var fields = Kids(record).Where(field => Kind(field) == "FieldDecl").ToArray();
+        var index = Array.FindIndex(fields, field => Text(field, "id") == fieldId);
+        var values = initializers.Length == 0 ? [] : Kids(initializers[0]);
+        if (index < 0 || initializers.Length > 0 && index >= values.Length)
+            return null;
+        visiting ??= new(StringComparer.Ordinal);
+        if (!visiting.Add(id))
+            return null;
+        try
+        {
+            var result = initializers.Length == 0 ? [] : KnownFunctionValues(values[index], visiting);
+            result = result is null ? null : IncludeAssignments(result,
+                fieldAssignments.GetValueOrDefault((id, fieldId)), visiting);
+            result = result is null ? null : IncludeStructAssignments(result, id, fieldId, visiting);
+            return result is { Count: > 0 } ? result : null;
+        }
+        finally
+        {
+            visiting.Remove(id);
+        }
+    }
+
+    private HashSet<FunctionInfo>? KnownFunctionValues(JsonObject node, HashSet<string>? visiting = null)
+    {
+        if (Kind(node) == "ParenExpr" || Kind(node) == "ImplicitCastExpr" &&
+            Text(node, "castKind") is "FunctionToPointerDecay" or "LValueToRValue" or "NoOp")
+            return KnownFunctionValues(Kids(node).Single(), visiting);
+        if (Kind(node) == "UnaryOperator" && Text(node, "opcode") == "&")
+            return functionById.TryGetValue(Reference(Kids(node).Single()), out var addressed)
+                ? [addressed] : null;
+        if (Kind(node) == "UnaryOperator" && Text(node, "opcode") == "*")
+            return KnownFunctionValues(Kids(node).Single(), visiting);
+        if (Kind(node) == "DeclRefExpr" && functionById.TryGetValue(Reference(node), out var function))
+            return [function];
+        if (Kind(node) == "DeclRefExpr" && knownParameterTargets.TryGetValue(Reference(node), out var parameters))
+            return new(parameters);
+        if (Kind(node) == "CallExpr")
+        {
+            var target = Kids(node).FirstOrDefault();
+            if (target is not null && functionById.TryGetValue(DirectCallId(target), out var callee) &&
+                knownFunctionResults.TryGetValue(callee, out var results))
+                return new(results);
+        }
+        if (Kind(node) == "DeclRefExpr" && knownValueLocals.TryGetValue(Reference(node), out var declaration))
+        {
+            visiting ??= new(StringComparer.Ordinal);
+            var id = Reference(node);
+            if (!visiting.Add(id))
+                return null;
+            try
+            {
+                var initializers = Kids(declaration);
+                var result = initializers.Length == 0 ? [] : KnownFunctionValues(initializers.Single(), visiting);
+                result = result is null ? null :
+                    IncludeAssignments(result, localAssignments.GetValueOrDefault(id), visiting);
+                return result is { Count: > 0 } ? result : null;
+            }
+            finally
+            {
+                visiting.Remove(id);
+            }
+        }
+        if (Kind(node) == "MemberExpr")
+        {
+            var owner = Bare(Kids(node).Single());
+            var id = Reference(owner);
+            if (node["isArrow"]?.GetValue<bool>() == true &&
+                !knownStructAliases.TryGetValue(id, out id))
+                return null;
+            return Kind(owner) == "DeclRefExpr"
+                ? KnownFieldValues(id, Text(node, "referencedMemberDecl"), visiting) : null;
+        }
+        if (Kind(node) == "ConditionalOperator")
+        {
+            var children = Kids(node);
+            var yes = KnownFunctionValues(children[1], visiting);
+            var no = KnownFunctionValues(children[2], visiting);
+            if (yes is not null && no is not null)
+            {
+                yes.UnionWith(no);
+                return yes;
+            }
+        }
+        return null;
+    }
+
+    private HashSet<FunctionInfo>? IncludeAssignments(HashSet<FunctionInfo> targets,
+        List<JsonObject>? assignments, HashSet<string>? visiting)
+    {
+        foreach (var assignment in assignments ?? [])
+        {
+            var values = KnownFunctionValues(assignment, visiting);
+            if (values is null)
+                return null;
+            targets.UnionWith(values);
+        }
+        return targets;
+    }
+
+    private HashSet<FunctionInfo>? IncludeStructAssignments(HashSet<FunctionInfo> targets,
+        string id, string fieldId, HashSet<string>? visiting)
+    {
+        foreach (var assignment in localAssignments.GetValueOrDefault(id) ?? [])
+        {
+            var source = Bare(assignment);
+            if (Kind(source) != "DeclRefExpr")
+                return null;
+            var values = KnownFieldValues(Reference(source), fieldId, visiting);
+            if (values is null)
+                return null;
+            targets.UnionWith(values);
+        }
+        return targets;
+    }
+
+    private void FindKnownParameterTargets(JsonObject ast)
+    {
+        if (inputMayContainFunctionPointers)
+            return;
+        var arrowReads = Walk(ast).Where(node => Kind(node) == "ImplicitCastExpr" &&
+            Text(node, "castKind") == "LValueToRValue")
+            .Select(node => Bare(Kids(node).Single()))
+            .Where(node => Kind(node) == "MemberExpr" && node["isArrow"]?.GetValue<bool>() == true)
+            .Select(node => Bare(Kids(node).Single()))
+            .Where(node => Kind(node) == "DeclRefExpr")
+            .Select(node => Text(node, "id")).ToHashSet(StringComparer.Ordinal);
+        var readReferences = Walk(ast).Where(node => Kind(node) == "ImplicitCastExpr" &&
+            Text(node, "castKind") == "LValueToRValue")
+            .Select(node => ReadBaseReference(Kids(node).Single()))
+            .Where(node => node is not null)
+            .Select(node => Text(node, "id")).ToHashSet(StringComparer.Ordinal);
+        var aliasWrites = new List<(JsonObject Owner, string Field, JsonObject Value)>();
+        foreach (var assignment in Walk(ast).Where(node =>
+            Kind(node) == "BinaryOperator" && Text(node, "opcode") == "="))
+        {
+            var children = Kids(assignment);
+            var destination = Bare(children[0]);
+            if (Kind(destination) == "DeclRefExpr")
+            {
+                var id = Reference(destination);
+                if (!localAssignments.TryGetValue(id, out var values))
+                    localAssignments.Add(id, values = []);
+                values.Add(children[1]);
+                readReferences.Add(Text(destination, "id"));
+            }
+            else if (Kind(destination) == "MemberExpr" &&
+                destination["isArrow"]?.GetValue<bool>() != true)
+            {
+                var owner = Bare(Kids(destination).Single());
+                if (Kind(owner) != "DeclRefExpr")
+                    continue;
+                var key = (Reference(owner), Text(destination, "referencedMemberDecl"));
+                if (!fieldAssignments.TryGetValue(key, out var values))
+                    fieldAssignments.Add(key, values = []);
+                values.Add(children[1]);
+                readReferences.Add(Text(owner, "id"));
+            }
+            else if (Kind(destination) == "MemberExpr" &&
+                destination["isArrow"]?.GetValue<bool>() == true)
+            {
+                var owner = Bare(Kids(destination).Single());
+                if (Kind(owner) != "DeclRefExpr")
+                    continue;
+                aliasWrites.Add((owner, Text(destination, "referencedMemberDecl"), children[1]));
+                arrowReads.Add(Text(owner, "id"));
+            }
+        }
+        var references = Walk(ast).Where(node => Kind(node) == "DeclRefExpr").ToArray();
+        var unsafeAliases = references.Where(reference => !arrowReads.Contains(Text(reference, "id")))
+            .Select(Reference).ToHashSet(StringComparer.Ordinal);
+        // Only direct member reads and writes keep an alias analyzable.
+        foreach (var declaration in Walk(ast).Where(node =>
+            Kind(node) == "VarDecl" && Kids(node).Length == 1))
+        {
+            var initial = Bare(Kids(declaration).Single());
+            if (Kind(initial) != "UnaryOperator" || Text(initial, "opcode") != "&")
+                continue;
+            var owner = Bare(Kids(initial).Single());
+            if (Kind(owner) != "DeclRefExpr")
+                continue;
+            var aliasId = Text(declaration, "id");
+            if (unsafeAliases.Contains(aliasId))
+                continue;
+            knownStructAliases.Add(aliasId, Reference(owner));
+            readReferences.Add(Text(owner, "id"));
+        }
+        foreach (var (alias, field, value) in aliasWrites)
+        {
+            if (!knownStructAliases.TryGetValue(Reference(alias), out var owner))
+                continue;
+            var key = (owner, field);
+            if (!fieldAssignments.TryGetValue(key, out var values))
+                fieldAssignments.Add(key, values = []);
+            values.Add(value);
+        }
+        var nonReadLocals = references.Where(node =>
+            !readReferences.Contains(Text(node, "id")))
+            .Select(Reference).ToHashSet(StringComparer.Ordinal);
+        foreach (var declaration in Walk(ast).Where(node =>
+            Kind(node) == "VarDecl" && Kids(node).Length <= 1 &&
+            !nonReadLocals.Contains(Text(node, "id"))))
+            knownValueLocals.Add(Text(declaration, "id"), declaration);
+        var callers = new Dictionary<FunctionInfo, List<JsonObject>>();
+        foreach (var call in Walk(ast).Where(node => Kind(node) == "CallExpr"))
+        {
+            var target = Kids(call).FirstOrDefault();
+            if (target is null || !functionById.TryGetValue(DirectCallId(target), out var callee))
+                continue;
+            if (!callers.TryGetValue(callee, out var sites))
+                callers.Add(callee, sites = []);
+            sites.Add(call);
+        }
+        // Unknown callers, writes, and escapes retain the conservative dispatch.
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var function in functionById.Values.Distinct())
+            {
+                if (function.Result?.Type.Kind == "functionPointer" &&
+                    !knownFunctionResults.ContainsKey(function))
+                {
+                    var returns = Walk(function.Body).Where(node => Kind(node) == "ReturnStmt").ToArray();
+                    var results = new HashSet<FunctionInfo>();
+                    var knownResults = returns.Length > 0;
+                    foreach (var returned in returns)
+                    {
+                        var children = Kids(returned);
+                        var values = children.Length == 1 ? KnownFunctionValues(children[0]) : null;
+                        if (values is null)
+                        {
+                            knownResults = false;
+                            break;
+                        }
+                        results.UnionWith(values);
+                    }
+                    if (knownResults && results.Count > 0)
+                    {
+                        knownFunctionResults.Add(function, results);
+                        changed = true;
+                    }
+                }
+                if (addressTakenFunctions.Contains(function) ||
+                    !callers.TryGetValue(function, out var sites))
+                    continue;
+                for (var index = 0; index < function.Parameters.Length; index++)
+                {
+                    var parameterId = Text(function.Parameters[index], "id");
+                    if (nonReadLocals.Contains(parameterId))
+                        continue;
+                    var type = function.ParameterObjects[index].Type;
+                    if (type.Kind == "functionPointer" && !knownParameterTargets.ContainsKey(parameterId))
+                    {
+                        var targets = new HashSet<FunctionInfo>();
+                        var known = true;
+                        foreach (var call in sites)
+                        {
+                            var children = Kids(call);
+                            var values = index + 1 < children.Length ? KnownFunctionValues(children[index + 1]) : null;
+                            if (values is null)
+                            {
+                                known = false;
+                                break;
+                            }
+                            targets.UnionWith(values);
+                        }
+                        var assigned = known
+                            ? IncludeAssignments(targets, localAssignments.GetValueOrDefault(parameterId), null)
+                            : null;
+                        if (assigned is not null && assigned.Count > 0)
+                        {
+                            knownParameterTargets.Add(parameterId, assigned);
+                            changed = true;
+                        }
+                    }
+                    if (type.Kind != "struct" || !memoryRecords.TryGetValue(type.Name, out var record))
+                        continue;
+                    foreach (var field in Kids(record).Where(field =>
+                        Kind(field) == "FieldDecl" && MemoryTypeOf(field).Kind == "functionPointer"))
+                    {
+                        var fieldId = Text(field, "id");
+                        if (knownStructParameterTargets.ContainsKey((parameterId, fieldId)))
+                            continue;
+                        var targets = new HashSet<FunctionInfo>();
+                        var known = true;
+                        foreach (var call in sites)
+                        {
+                            var children = Kids(call);
+                            var argument = index + 1 < children.Length ? Bare(children[index + 1]) : null;
+                            var values = argument is not null && Kind(argument) == "DeclRefExpr"
+                                ? KnownFieldValues(Reference(argument), fieldId, null) : null;
+                            if (values is null)
+                            {
+                                known = false;
+                                break;
+                            }
+                            targets.UnionWith(values);
+                        }
+                        var assigned = known
+                            ? IncludeAssignments(targets, fieldAssignments.GetValueOrDefault((parameterId, fieldId)), null)
+                            : null;
+                        assigned = assigned is null ? null : IncludeStructAssignments(
+                            assigned, parameterId, fieldId, new(StringComparer.Ordinal) { parameterId });
+                        if (assigned is not null && assigned.Count > 0)
+                        {
+                            knownStructParameterTargets.Add((parameterId, fieldId), assigned);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        while (changed);
     }
 
     private string NormalizeSignature(string signature)
     {
+        signature = Regex.Replace(signature,
+            @"(?<=[(,])\s*const\s+([A-Za-z_]\w*)\s*(?=[,)])",
+            match => memoryTypedefs.TryGetValue(match.Groups[1].Value, out var alias) &&
+                alias.Underlying.TrimEnd().EndsWith('*') ? match.Groups[1].Value : match.Value);
         for (var pass = 0; pass <= memoryTypedefs.Count; pass++)
         {
             var expanded = Regex.Replace(signature, @"\bstruct\s+[A-Za-z_]\w*|\b[A-Za-z_]\w*\b",
@@ -101,6 +471,10 @@ internal sealed partial class LeanEmitter
         signature = Regex.Replace(signature, @"\bsigned\s+int\b", "int");
         signature = Regex.Replace(signature, @"\bsigned\b(?!\s+char\b)", "int");
         signature = Regex.Replace(signature, @"\bunsigned\b(?!\s+(?:char|short|long|int)\b)", "unsigned int");
+        signature = Regex.Replace(signature,
+            @"(?<=[(,])\s*const\s+((?:unsigned\s+)?(?:char|short|int|long(?:\s+long)?)|signed\s+char|_Bool)\s*(?=[,)])",
+            "$1");
+        signature = Regex.Replace(signature, @"(?<=\*)\s*(?:const|restrict)\s*(?=[,)])", "");
         return Regex.Replace(signature, @"\s+", "");
     }
 
@@ -168,6 +542,25 @@ internal sealed partial class LeanEmitter
         (left.Kind != "scalar" ||
          left.Size == right.Size && left.Scalar.Signed == right.Scalar.Signed) &&
         (left.Kind != "struct" || left.Name == right.Name);
+
+    private bool DefinitelyDistinctCallTypes(MemoryType? left, MemoryType? right, JsonObject site)
+    {
+        if (left?.Kind == "pointer" && right?.Kind == "pointer" &&
+            left.Element != "void" && right.Element != "void")
+            return DefinitelyDistinctCallTypes(MemoryTypeName(left.Element, site),
+                MemoryTypeName(right.Element, site), site);
+        if (left?.Kind != "scalar" || right?.Kind != "scalar")
+            return false;
+        var leftName = NormalizeSignature(left.Name);
+        var rightName = NormalizeSignature(right.Name);
+        return IsFundamentalInteger(leftName) && IsFundamentalInteger(rightName) &&
+            leftName != rightName;
+    }
+
+    private static bool IsFundamentalInteger(string name) => name is
+        "_Bool" or "char" or "signedchar" or "unsignedchar" or
+        "short" or "unsignedshort" or "int" or "unsignedint" or
+        "long" or "unsignedlong" or "longlong" or "unsignedlonglong";
 
     private string MarkedSignature(string signature)
     {
@@ -297,8 +690,7 @@ internal sealed partial class LeanEmitter
         var arguments = children.Skip(1).ToArray();
         var targetType = Canonical(target);
         var signature = NormalizeSignature(Regex.Replace(targetType, @"\(\s*\*\s*\)", ""));
-        var directId = Reference(Kind(target) == "ImplicitCastExpr" &&
-            Text(target, "castKind") == "FunctionToPointerDecay" ? Kids(target).Single() : target);
+        var directId = DirectCallId(target);
         var directCall = functionById.TryGetValue(directId, out var direct);
         FunctionInfo[] candidates;
         if (directCall && direct is not null)
@@ -314,8 +706,10 @@ internal sealed partial class LeanEmitter
             var possible = functionById.Values.Distinct().Where(f =>
                 f.ParameterObjects.Length == argumentTypes.Length &&
                 CompatibleCallShape(f.Result?.Type, resultType) &&
+                !DefinitelyDistinctCallTypes(f.Result?.Type, resultType, node) &&
                 f.ParameterObjects.Select((item, index) =>
-                    CompatibleCallShape(item.Type, argumentTypes[index])).All(match => match));
+                    CompatibleCallShape(item.Type, argumentTypes[index]) &&
+                    !DefinitelyDistinctCallTypes(item.Type, argumentTypes[index], node)).All(match => match));
             if (possible.Any(function => !candidates.Contains(function)))
                 Fail(node, "indirect call has potentially compatible targets with different signatures");
             if (!SameCallType(candidates[0].Result?.Type, resultType) ||
@@ -364,7 +758,15 @@ internal sealed partial class LeanEmitter
             callResults.Add(Text(node, "id"), savedResult);
         }
         var dispatch = ".call .breakFlow";
-        foreach (var function in candidates.Reverse())
+        var dispatchTargets = !directCall && !inputMayContainFunctionPointers
+            ? candidates.Where(addressTakenFunctions.Contains).ToArray() : candidates;
+        var knownTargets = !directCall && !inputMayContainFunctionPointers
+            ? KnownFunctionValues(target) : null;
+        if (knownTargets is not null)
+            dispatchTargets = dispatchTargets.Where(knownTargets.Contains).ToArray();
+        if (dispatchTargets.Length == 0)
+            Fail(node, "call requires an available internal function reference");
+        foreach (var function in dispatchTargets.Reverse())
         {
             var name = BuildFunction(function);
             var invoke = new List<string>();

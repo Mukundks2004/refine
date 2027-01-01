@@ -70,8 +70,8 @@ internal sealed partial class LeanEmitter
 
     private MemoryType MemoryTypeName(string name, JsonObject node)
     {
-        name = string.Join(" ", name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)
-            .Where(part => part is not ("const" or "restrict")));
+        name = Regex.Replace(name, @"\b(?:const|restrict)\b", "");
+        name = string.Join(" ", name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries));
         if (Regex.IsMatch(name, @"\(\s*\*\s*\)\s*\("))
             return new("functionPointer", name, 4, 4);
         var arrayPointer = Regex.Match(name, @"^(.*?)\(\s*\*\s*\)((?:\[[0-9]+\])+)$");
