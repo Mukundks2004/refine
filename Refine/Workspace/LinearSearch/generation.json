@@ -1,0 +1,11 @@
+{
+  "GeneratorVersion": "1",
+  "Target": "Zig 0.17.1; wasm32-freestanding C17; unit-cost marked-index abstraction",
+  "Module": "Refine.Workspace.LinearSearch",
+  "Metadata": "examples\\c\\linear_search.refine.json",
+  "Source": "examples\\c\\linear_search.c",
+  "MetadataHash": "0d7823f1cdd29111850e380a937ea4c2213b7318de853b362ef74577a1b12fcc",
+  "SourceHash": "3088e088745791a5ffc0d23d40473841895f71c867ecf9e55e7e2155b27ba9ea",
+  "GeneratedHash": "67f1dab61825d3716ed1ab50f87bf759c2a8b55e440e8e8798d7441ae5f3b687",
+  "AllocationHeaderHash": null
+}
